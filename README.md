@@ -1,0 +1,39 @@
+# Pescatore
+
+Scarica gallerie di immagini da alcuni siti, in Rust. Come Rustabile: una parte comune
+(`nucleo/`) e due finestre, GTK4 per Linux e WinUI 3 per Windows (da fare).
+
+Nasce dalla raccolta di script Python `my-scripts`, che sostituisce.
+
+## Siti
+
+| Sito | Cosa scarica | Come lo lascia |
+|---|---|---|
+| 4chan | le immagini di un thread (`boards.4chan.org/<bacheca>/thread/<numero>`) | una cartella |
+| e-hentai / exhentai | una galleria (cookie facoltativi) | un file `.cbr` |
+| hentaifox | una galleria | un file `.cbr` |
+| freexcafe | una galleria | una cartella |
+
+Un file già scaricato si salta: se uno scarico si interrompe, rilanciandolo riparte da dov'era.
+Se qualche immagine fallisce il `.cbr` non si crea e la cartella resta.
+
+## Impostazioni
+
+`impostazioni.ini` in `~/.config/pescatore/` (Linux) o `%APPDATA%\pescatore\` (Windows):
+
+```ini
+[Pescatore]
+cartella=D:\Foto
+formato=auto            ; auto, cartella o cbr
+cookie_ehentai=ipb_member_id=…; ipb_pass_hash=…; sk=…
+```
+
+I cookie stanno solo in questo file tuo, mai nel codice.
+
+## Prove
+
+```
+cargo test -p pescatore-nucleo
+```
+
+Le prove non usano la rete dei siti: un piccolo server locale prova scarico, ripresa, CBR ed errori.
