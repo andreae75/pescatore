@@ -77,6 +77,10 @@ impl Sito for QuattroChan {
         })
     }
 
+    fn nome_cartella(&self, url: &str) -> String {
+        parti(url).map_or("senza-nome".into(), |(b, t)| format!("{b}_{t}"))
+    }
+
     fn formato(&self) -> Formato {
         Formato::Cartella
     }
@@ -109,6 +113,14 @@ mod test {
             Some(("g".into(), "9".into()))
         );
         assert!(parti("https://boards.4chan.org/wg/").is_none());
+    }
+
+    #[test]
+    fn cartella_dal_thread() {
+        assert_eq!(
+            QuattroChan.nome_cartella("https://boards.4chan.org/wg/thread/12345678/slug"),
+            "wg_12345678"
+        );
     }
 
     #[test]

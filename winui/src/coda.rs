@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use pescatore_nucleo::sito::trova;
-use pescatore_nucleo::{Esito, Evento, Impostazioni, scarica};
+use pescatore_nucleo::{Esito, Evento, Impostazioni, Statistiche, scarica};
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Stato {
@@ -30,6 +30,10 @@ pub struct Scarico {
     pub stato: Stato,
     /// L'ultima cosa che sta facendo ("Leggo la galleria…", "Impacchetto…").
     pub messaggio: String,
+    /// Le cifre dello scarico (byte, velocità, tempo che manca…).
+    pub statistiche: Statistiche,
+    /// Il file di log di questo scarico.
+    pub log: Option<PathBuf>,
     pub annulla: Arc<AtomicBool>,
     imp: Impostazioni,
 }
@@ -65,6 +69,8 @@ impl Coda {
                 fatte: 0,
                 stato: Stato::InAttesa,
                 messaggio: String::new(),
+                statistiche: Statistiche::default(),
+                log: None,
                 annulla: Arc::new(AtomicBool::new(false)),
                 imp: imp.clone(),
             });
@@ -101,6 +107,7 @@ impl Coda {
             }
             s.annulla = Arc::new(AtomicBool::new(false));
             s.fatte = 0;
+            s.statistiche = Statistiche::default();
             s.messaggio.clear();
             s.stato = Stato::InAttesa;
         }
@@ -164,6 +171,8 @@ impl Coda {
                 }
             }
             Evento::Impacchetto => s.messaggio = "Impacchetto…".into(),
+            Evento::Statistiche(st) => s.statistiche = st,
+            Evento::Registro(p) => s.log = Some(p),
         });
     }
 

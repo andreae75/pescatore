@@ -11,6 +11,7 @@ dirs = "7.0.0"
 regex = "1.13.2"
 scraper = "0.29.0"
 serde_json = "1.0.154"
+time = { version = "0.3.55", features = ["formatting", "local-offset", "macros"] }
 ureq = "3.5.2"
 url = "2.5.9"
 zip = "9.9.0"

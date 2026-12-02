@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use pescatore_nucleo::{Formato, Impostazioni};
+use pescatore_nucleo::{Formato, Impostazioni, formatta_byte, formatta_durata, formatta_velocita};
 use windows_reactor::*;
 
 use crate::coda::{Coda, Scarico, Stato};
@@ -20,6 +20,7 @@ enum Messaggio {
     Riprova(u64),
     Rimuovi(u64),
     Apri(u64),
+    ApriLog(u64),
     ApriImpostazioni,
     ChiudiImpostazioni,
     Cartella(String),
@@ -117,13 +118,14 @@ impl Pescatore {
                     s.messaggio.clone()
                 }
             }
-            Stato::InCorso if !s.messaggio.is_empty() => {
-                format!("{} di {} · {}", s.fatte, s.totale, s.messaggio)
-            }
-            Stato::InCorso => format!("{} di {} immagini", s.fatte, s.totale),
+            Stato::InCorso if !s.messaggio.is_empty() => s.messaggio.clone(),
+            Stato::InCorso => "scarico in corso".to_string(),
             Stato::Finito(p) => format!(
-                "{} immagini · {}",
+                "{} immagini · {} in {} ({}) · {}",
                 s.totale,
+                formatta_byte(s.statistiche.byte),
+                formatta_durata(s.statistiche.trascorsi),
+                formatta_velocita(s.statistiche.velocita_media()),
                 p.file_name().unwrap_or_default().to_string_lossy()
             ),
             Stato::ConErrori(_, n) => {
@@ -148,6 +150,38 @@ impl Pescatore {
                 .max_lines(1)
                 .into(),
         ];
+        if s.stato == Stato::InCorso && s.statistiche.totale > 0 {
+            let st = &s.statistiche;
+            let totale = st
+                .byte_stimati
+                .map_or(String::new(), |t| format!(" di ~{}", formatta_byte(t)));
+            let manca = st.mancanti.map_or("…".to_string(), formatta_durata);
+            let gia = if st.saltate > 0 {
+                format!(" ({} già presenti)", st.saltate)
+            } else {
+                String::new()
+            };
+            // Come nella finestra di Internet Download Manager: scaricato, velocità, tempo, ripresa.
+            let riga = |testo: String| -> View {
+                TextBlock::new()
+                    .text(testo)
+                    .font_size(12.0)
+                    .text_trimming(TextTrimming::CharacterEllipsis)
+                    .max_lines(1)
+                    .into()
+            };
+            centro.push(riga(format!(
+                "{} di {} immagini ({:.0}%) · {}{totale}",
+                st.fatte(),
+                st.totale,
+                st.percentuale(),
+                formatta_byte(st.byte)
+            )));
+            centro.push(riga(format!(
+                "{} · mancano {manca} · ripresa: sì{gia}",
+                formatta_velocita(st.velocita)
+            )));
+        }
         if s.stato == Stato::InCorso {
             centro.push(
                 ProgressBar::new()
@@ -159,7 +193,7 @@ impl Pescatore {
             );
         }
 
-        let azioni: Vec<View> = match &s.stato {
+        let mut azioni: Vec<View> = match &s.stato {
             Stato::InAttesa | Stato::InCorso => vec![Self::pulsante(
                 Symbol::Cancel,
                 "Annulla",
@@ -190,6 +224,17 @@ impl Pescatore {
                 ),
             ],
         };
+        // Il log dettagliato di questo scarico, appena c'è.
+        if s.log.is_some() && s.stato != Stato::InAttesa {
+            azioni.insert(
+                0,
+                Self::pulsante(
+                    Symbol::Document,
+                    "Apri il log",
+                    vista.callback(move |()| Messaggio::ApriLog(id)),
+                ),
+            );
+        }
 
         Grid::new()
             .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
@@ -317,6 +362,17 @@ impl Component for Pescatore {
             Messaggio::Annulla(id) => self.coda.annulla(id),
             Messaggio::Riprova(id) => self.coda.riprova(id),
             Messaggio::Rimuovi(id) => self.coda.rimuovi(id),
+            Messaggio::ApriLog(id) => {
+                if let Some(p) = self
+                    .scarichi
+                    .iter()
+                    .find(|s| s.id == id)
+                    .and_then(|s| s.log.clone())
+                {
+                    // Si apre col programma dei file di testo (il Blocco note, di solito).
+                    let _ = std::process::Command::new("explorer").arg(p).spawn();
+                }
+            }
             Messaggio::Apri(id) => {
                 if let Some(Stato::Finito(p)) =
                     self.scarichi.iter().find(|s| s.id == id).map(|s| &s.stato)

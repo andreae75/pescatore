@@ -147,6 +147,14 @@ impl Sito for EHentai {
         immagine_della_pagina(&web.html(pagina, "")?)
     }
 
+    /// `<numero>_<codice>`: il titolo sta nel nome del CBR, non nella cartella.
+    fn nome_cartella(&self, url: &str) -> String {
+        Regex::new(r"/g/(\d+)/([0-9a-f]+)")
+            .ok()
+            .and_then(|r| r.captures(url).map(|c| format!("{}_{}", &c[1], &c[2])))
+            .unwrap_or_else(|| "senza-nome".into())
+    }
+
     fn pausa(&self) -> Duration {
         PAUSA
     }
@@ -215,6 +223,14 @@ mod test {
             "https://x.hath.network/h/1.jpg"
         );
         assert!(immagine_della_pagina("<p>niente</p>").is_err());
+    }
+
+    #[test]
+    fn cartella_dalla_galleria() {
+        assert_eq!(
+            EHentai.nome_cartella("https://e-hentai.org/g/123/abcdef0123/?p=2"),
+            "123_abcdef0123"
+        );
     }
 
     #[test]

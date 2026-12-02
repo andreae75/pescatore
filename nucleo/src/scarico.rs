@@ -1,4 +1,5 @@
-//! Lo scarico di una galleria: dal titolo al file finale (cartella o CBR).
+//! Lo scarico di una galleria. Tutto finisce in `<cartella>/<sito>/<nome>/`:
+//! le immagini (o il file .cbr) e il log dettagliato dello scarico.
 
 use std::cell::RefCell;
 use std::fs::File;
@@ -6,9 +7,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
 
 use crate::impostazioni::Impostazioni;
+use crate::misure::{Misure, Statistiche, formatta_byte, formatta_durata, formatta_velocita};
+use crate::registro::Registro;
 use crate::sito::{Formato, Origine, Sito, pulisci, trova};
 use crate::web::Web;
 
@@ -32,15 +35,22 @@ pub enum Evento {
         esito: Esito,
     },
     Impacchetto,
+    /// Le cifre aggiornate: dopo ogni immagine.
+    Statistiche(Statistiche),
+    /// Il file di log di questo scarico.
+    Registro(PathBuf),
 }
 
 pub struct Risultato {
-    /// La cartella, o il file .cbr.
+    /// Il file .cbr, o la cartella con le immagini.
     pub destinazione: PathBuf,
     pub scaricate: usize,
     pub saltate: usize,
     pub fallite: usize,
     pub impacchettato: bool,
+    /// Byte scaricati in questo giro e tempo impiegato.
+    pub byte: u64,
+    pub durata: Duration,
 }
 
 /// Il nome del file in fondo a un indirizzo, senza `?…` né `#…`.
@@ -69,13 +79,9 @@ fn controlla(annulla: &AtomicBool) -> Result<()> {
     Ok(())
 }
 
-/// Un file .cbr (uno zip, come negli script originali) con le immagini della cartella.
-fn impacchetta(cartella: &Path, cbr: &Path) -> Result<()> {
-    let mut file: Vec<PathBuf> = std::fs::read_dir(cartella)?
-        .filter_map(Result::ok)
-        .map(|v| v.path())
-        .filter(|p| p.is_file())
-        .collect();
+/// Un file .cbr (uno zip, come negli script originali) con questi file.
+fn impacchetta(file: &[PathBuf], cbr: &Path) -> Result<()> {
+    let mut file = file.to_vec();
     file.sort();
     let parte = cbr.with_extension("cbr.parte");
     {
@@ -96,6 +102,13 @@ fn impacchetta(cartella: &Path, cbr: &Path) -> Result<()> {
     Ok(())
 }
 
+/// La cartella di uno scarico: `<cartella>/<sito>/<nome dall'indirizzo>`.
+pub fn cartella_dello_scarico(sito: &dyn Sito, url: &str, imp: &Impostazioni) -> PathBuf {
+    imp.cartella
+        .join(pulisci(sito.nome()))
+        .join(pulisci(&sito.nome_cartella(url)))
+}
+
 /// Scarica la galleria all'indirizzo `url`.
 pub fn scarica(
     url: &str,
@@ -107,6 +120,7 @@ pub fn scarica(
     scarica_da(sito, url, imp, annulla, evento)
 }
 
+/// Come `scarica`, per un sito dato. Scrive il log dello scarico, comunque finisca.
 pub fn scarica_da(
     sito: &dyn Sito,
     url: &str,
@@ -114,68 +128,182 @@ pub fn scarica_da(
     annulla: &AtomicBool,
     evento: &mut dyn FnMut(Evento),
 ) -> Result<Risultato> {
+    let radice = cartella_dello_scarico(sito, url, imp);
+    std::fs::create_dir_all(&radice)
+        .with_context(|| format!("creazione della cartella {}", radice.display()))?;
+    let mut registro = Registro::nuovo(&radice, sito.nome(), url);
+    if let Some(p) = registro.percorso() {
+        evento(Evento::Registro(p.to_path_buf()));
+    }
+    let esito = lavora(sito, url, imp, annulla, evento, &mut registro, &radice);
+    match &esito {
+        Ok(r) => registro.riga(format!(
+            "STATISTICHE: {} in {} - velocita media {}",
+            formatta_byte(r.byte),
+            formatta_durata(r.durata),
+            formatta_velocita(r.byte as f64 / r.durata.as_secs_f64().max(0.001))
+        )),
+        _ => {}
+    }
+    match &esito {
+        Ok(r) => registro.riga(format!(
+            "FINE: {}. Scaricate {}, saltate {}, fallite {}. Risultato: {}",
+            if r.fallite == 0 {
+                "tutto bene"
+            } else {
+                "con immagini mancanti"
+            },
+            r.scaricate,
+            r.saltate,
+            r.fallite,
+            r.destinazione.display()
+        )),
+        Err(e) if e.to_string() == "annullato" => registro.riga("FINE: annullato dall'utente"),
+        Err(e) => registro.riga(format!("FINE: ERRORE\n{e:?}")),
+    }
+    esito
+}
+
+fn lavora(
+    sito: &dyn Sito,
+    url: &str,
+    imp: &Impostazioni,
+    annulla: &AtomicBool,
+    evento: &mut dyn FnMut(Evento),
+    registro: &mut Registro,
+    radice: &Path,
+) -> Result<Risultato> {
+    let formato = imp.formato.unwrap_or_else(|| sito.formato());
+    registro.riga(format!("Sito: {} - indirizzo: {url}", sito.nome()));
+    registro.riga(format!(
+        "Cartella: {} - formato: {formato:?}{} - cookie: {}",
+        radice.display(),
+        if imp.formato.is_none() {
+            " (automatico)"
+        } else {
+            ""
+        },
+        // Il valore dei cookie non va mai nel log.
+        if sito.cookie().and_then(|c| imp.cookie(c)).is_some() {
+            "impostati"
+        } else {
+            "no"
+        }
+    ));
+    registro.riga(format!(
+        "Regole del sito: {} tentativi per immagine, pausa {} ms",
+        sito.tentativi(),
+        sito.pausa().as_millis()
+    ));
+
     let web = Web::nuovo(sito.cookie().and_then(|c| imp.cookie(c)));
     let evento = RefCell::new(evento);
+    let registro = RefCell::new(registro);
     let manda = |e: Evento| (evento.borrow_mut())(e);
+    let scrivi = |t: String| registro.borrow_mut().riga(t);
 
-    let galleria = sito.galleria(&web, url, &|m| manda(Evento::Stato(m.to_string())))?;
+    let galleria = sito.galleria(&web, url, &|m| {
+        scrivi(m.to_string());
+        manda(Evento::Stato(m.to_string()))
+    })?;
     let totale = galleria.immagini.len();
     if totale == 0 {
         bail!("nessuna immagine trovata");
     }
+    scrivi(format!("Titolo: {} - immagini: {totale}", galleria.titolo));
     manda(Evento::Titolo {
         titolo: galleria.titolo.clone(),
         totale,
     });
 
     let titolo = pulisci(&galleria.titolo);
-    let cartella = imp.cartella.join(&titolo);
-    std::fs::create_dir_all(&cartella)?;
-
+    // I file di questo giro: servono per il CBR, che non deve prendere il log né altro.
+    let mut presenti: Vec<PathBuf> = Vec::new();
     let (mut scaricate, mut saltate, mut fallite) = (0, 0, 0);
+    let mut misure = Misure::nuove(totale);
+    manda(Evento::Statistiche(misure.statistiche()));
     for (i, immagine) in galleria.immagini.iter().enumerate() {
         controlla(annulla)?;
         let indice = i + 1;
         let mut nome_mostrato = format!("{indice:04}");
         let mut esito = Esito::Fallita("nessun tentativo".into());
-        for tentativo in 1..=sito.tentativi().max(1) {
-            let provato = (|| -> Result<Esito> {
-                let indirizzo = match &immagine.origine {
+        let mut byte_immagine = 0u64;
+        let tentativi = sito.tentativi().max(1);
+        for tentativo in 1..=tentativi {
+            let inizio = Instant::now();
+            let mut indirizzo = String::new();
+            let provato = (|| -> Result<(Esito, u64, PathBuf)> {
+                indirizzo = match &immagine.origine {
                     Origine::Url(u) => u.clone(),
-                    Origine::Pagina(p) => sito.risolvi(&web, p)?,
+                    Origine::Pagina(p) => {
+                        scrivi(format!(
+                            "{indice:04} tentativo {tentativo}/{tentativi}: leggo la pagina {p}"
+                        ));
+                        sito.risolvi(&web, p)?
+                    }
                 };
                 let nome = match &immagine.nome {
                     Some(n) => pulisci(n),
                     None => format!("{indice:04}_{}", pulisci(&file_da_url(&indirizzo))),
                 };
                 nome_mostrato.clone_from(&nome);
-                let dest = cartella.join(&nome);
+                let dest = radice.join(&nome);
                 if dest.exists() {
-                    return Ok(Esito::Saltata);
+                    return Ok((Esito::Saltata, 0, dest));
                 }
-                web.scarica(&indirizzo, &dest, &immagine.referer, sito.solo_immagini())?;
-                Ok(Esito::Scaricata)
+                let byte =
+                    web.scarica(&indirizzo, &dest, &immagine.referer, sito.solo_immagini())?;
+                Ok((Esito::Scaricata, byte, dest))
             })();
+            let durata = inizio.elapsed().as_millis();
             match provato {
-                Ok(e) => {
+                Ok((e, byte, dest)) => {
+                    scrivi(match &e {
+                        Esito::Saltata => format!("{indice:04} gia presente: {nome_mostrato}"),
+                        _ => format!(
+                            "{indice:04} ok (tentativo {tentativo}/{tentativi}): {nome_mostrato} - {byte} byte in {durata} ms - {indirizzo}"
+                        ),
+                    });
+                    presenti.push(dest);
+                    byte_immagine = byte;
                     esito = e;
                     break;
                 }
-                Err(e) if tentativo < sito.tentativi() => {
+                Err(e) if tentativo < tentativi => {
+                    let attesa = sito.attesa(tentativo);
+                    scrivi(format!(
+                        "{indice:04} ERRORE (tentativo {tentativo}/{tentativi}, {durata} ms) {indirizzo}\n    {e:#}\n    riprovo tra {} s",
+                        attesa.as_secs()
+                    ));
                     manda(Evento::Stato(format!(
                         "{indice}/{totale}: tentativo {tentativo} fallito ({e:#}), riprovo"
                     )));
-                    dormi(sito.attesa(tentativo), annulla);
+                    dormi(attesa, annulla);
                     controlla(annulla)?;
                 }
-                Err(e) => esito = Esito::Fallita(format!("{e:#}")),
+                Err(e) => {
+                    scrivi(format!(
+                        "{indice:04} FALLITA dopo {tentativi} tentativi, {indirizzo}\n    {e:#}"
+                    ));
+                    esito = Esito::Fallita(format!("{e:#}"));
+                }
             }
         }
         match esito {
-            Esito::Scaricata => scaricate += 1,
-            Esito::Saltata => saltate += 1,
-            Esito::Fallita(_) => fallite += 1,
+            Esito::Scaricata => {
+                scaricate += 1;
+                misure.scaricata(byte_immagine);
+            }
+            Esito::Saltata => {
+                saltate += 1;
+                misure.saltata();
+            }
+            Esito::Fallita(_) => {
+                fallite += 1;
+                misure.fallita();
+            }
         }
+        manda(Evento::Statistiche(misure.statistiche()));
         manda(Evento::Immagine {
             indice,
             nome: nome_mostrato,
@@ -186,27 +314,33 @@ pub fn scarica_da(
         }
     }
 
-    let formato = imp.formato.unwrap_or_else(|| sito.formato());
-    // Con immagini mancanti la cartella resta: rilanciando si riprende da lì.
+    // Con immagini mancanti le immagini restano: rilanciando si riprende da lì.
     if formato == Formato::Cbr && fallite == 0 {
         manda(Evento::Impacchetto);
-        let cbr = imp.cartella.join(format!("{titolo}.cbr"));
-        impacchetta(&cartella, &cbr)?;
-        std::fs::remove_dir_all(&cartella)?;
+        scrivi(format!("Impacchetto {} file in un CBR", presenti.len()));
+        let cbr = radice.join(format!("{titolo}.cbr"));
+        impacchetta(&presenti, &cbr)?;
+        for f in &presenti {
+            std::fs::remove_file(f).with_context(|| format!("rimozione di {}", f.display()))?;
+        }
         return Ok(Risultato {
             destinazione: cbr,
             scaricate,
             saltate,
             fallite,
             impacchettato: true,
+            byte: misure.statistiche().byte,
+            durata: misure.inizio().elapsed(),
         });
     }
     Ok(Risultato {
-        destinazione: cartella,
+        destinazione: radice.to_path_buf(),
         scaricate,
         saltate,
         fallite,
         impacchettato: false,
+        byte: misure.statistiche().byte,
+        durata: misure.inizio().elapsed(),
     })
 }
 
@@ -279,6 +413,9 @@ mod test {
                     .collect(),
             })
         }
+        fn nome_cartella(&self, _: &str) -> String {
+            "x".into()
+        }
         fn formato(&self) -> Formato {
             self.formato
         }
@@ -296,17 +433,29 @@ mod test {
         }
     }
 
-    fn cartella_di_prova(nome: &str) -> PathBuf {
+    fn imposta(nome: &str) -> Impostazioni {
         let d = std::env::temp_dir().join(format!("pescatore-test-{nome}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        d
-    }
-
-    fn imposta(nome: &str) -> Impostazioni {
         Impostazioni {
-            cartella: cartella_di_prova(nome),
+            cartella: d,
             ..Default::default()
         }
+    }
+
+    fn logs_in(cartella: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(cartella)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|v| v.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "log"))
+            .collect()
+    }
+
+    /// Il testo dell'unico log nella cartella dello scarico.
+    fn log_in(cartella: &Path) -> String {
+        let log = logs_in(cartella);
+        assert_eq!(log.len(), 1, "un log per scarico");
+        std::fs::read_to_string(&log[0]).unwrap()
     }
 
     #[test]
@@ -316,7 +465,7 @@ mod test {
     }
 
     #[test]
-    fn cartella_con_ripresa() {
+    fn cartella_con_ripresa_e_log() {
         let (base, richieste) = server();
         let sito = Finto {
             base,
@@ -333,22 +482,49 @@ mod test {
             (r.scaricate, r.saltate, r.fallite, r.impacchettato),
             (2, 0, 0, false)
         );
-        assert_eq!(r.destinazione, imp.cartella.join("Una_ galleria_"));
+        // <cartella>/<sito>/<nome dall'indirizzo>
+        assert_eq!(r.destinazione, imp.cartella.join("finto").join("x"));
+        assert!(r.destinazione.join("0001_a.png").is_file());
+        assert!(r.destinazione.join("0002_b.png").is_file());
+        assert!(matches!(eventi[0], Evento::Registro(_)));
         assert!(
-            r.destinazione.join("0001_a.png").is_file()
-                && r.destinazione.join("0002_b.png").is_file()
+            eventi
+                .iter()
+                .any(|e| matches!(e, Evento::Titolo { totale: 2, .. }))
         );
-        assert!(matches!(eventi[0], Evento::Titolo { totale: 2, .. }));
-        // Rilanciando non si riscarica nulla: i file ci sono già.
+        let log = log_in(&r.destinazione);
+        assert!(log.contains("Sito: finto - indirizzo: x"));
+        assert!(log.contains("0001 ok (tentativo 1/2): 0001_a.png"));
+        assert!(log.contains("FINE: tutto bene. Scaricate 2, saltate 0, fallite 0"));
+        assert!(log.contains("STATISTICHE: "));
+        // Le statistiche: zero all'inizio, poi dopo ogni immagine.
+        let cifre: Vec<&Statistiche> = eventi
+            .iter()
+            .filter_map(|e| match e {
+                Evento::Statistiche(s) => Some(s),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(cifre.len(), 3, "una all'inizio e una per immagine");
+        assert_eq!((cifre[0].fatte(), cifre[0].totale), (0, 2));
+        let ultima = cifre[2];
+        assert_eq!((ultima.scaricate, ultima.fatte()), (2, 2));
+        // I byte sono quelli veri dei file ("immagine /ok/a.png?x=1" e quello di b: 22 byte l'uno).
+        assert_eq!(ultima.byte, 22 + 22);
+        assert_eq!(r.byte, 44);
+        assert!((ultima.percentuale() - 100.0).abs() < 1e-9);
+
+        // Rilanciando non si riscarica nulla, e si fa un altro log.
         let prima = richieste.load(Ordering::SeqCst);
         let r = scarica_da(&sito, "x", &imp, &AtomicBool::new(false), &mut |_| {}).unwrap();
         assert_eq!((r.scaricate, r.saltate), (0, 2));
         assert_eq!(richieste.load(Ordering::SeqCst), prima);
+        assert_eq!(logs_in(&r.destinazione).len(), 2);
         let _ = std::fs::remove_dir_all(&imp.cartella);
     }
 
     #[test]
-    fn cbr_e_pulizia() {
+    fn cbr_nella_stessa_cartella_del_log() {
         let (base, _) = server();
         let sito = Finto {
             base,
@@ -358,16 +534,20 @@ mod test {
         let imp = imposta("cbr");
         let r = scarica_da(&sito, "x", &imp, &AtomicBool::new(false), &mut |_| {}).unwrap();
         assert!(r.impacchettato);
-        assert_eq!(r.destinazione, imp.cartella.join("Una_ galleria_.cbr"));
-        assert!(
-            !imp.cartella.join("Una_ galleria_").exists(),
-            "la cartella temporanea va tolta"
-        );
+        let cartella = imp.cartella.join("finto").join("x");
+        assert_eq!(r.destinazione, cartella.join("Una_ galleria_.cbr"));
+        // Le immagini sciolte si tolgono, il log resta accanto al CBR.
+        assert!(!cartella.join("0001_a.png").exists());
+        assert!(log_in(&cartella).contains("Impacchetto 2 file in un CBR"));
         let mut zip = zip::ZipArchive::new(File::open(&r.destinazione).unwrap()).unwrap();
         let nomi: Vec<String> = (0..zip.len())
             .map(|i| zip.by_index(i).unwrap().name().unwrap().to_string())
             .collect();
-        assert_eq!(nomi, ["0001_a.png", "0002_b.png"]);
+        assert_eq!(
+            nomi,
+            ["0001_a.png", "0002_b.png"],
+            "dentro il CBR non c'è il log"
+        );
         let mut contenuto = String::new();
         zip.by_name("0001_a.png")
             .unwrap()
@@ -378,7 +558,7 @@ mod test {
     }
 
     #[test]
-    fn errori_senza_impacchettare() {
+    fn errori_senza_impacchettare_e_nel_log() {
         let (base, _) = server();
         let sito = Finto {
             base,
@@ -396,14 +576,51 @@ mod test {
         assert_eq!((r.scaricate, r.fallite, r.impacchettato), (1, 2, false));
         assert!(matches!(esiti[1], Esito::Fallita(_)) && matches!(esiti[2], Esito::Fallita(_)));
         assert!(
-            r.destinazione.is_dir(),
-            "con errori la cartella resta, per riprendere"
+            r.destinazione.join("0001_a.png").is_file(),
+            "le immagini restano per riprendere"
         );
         assert!(
             !r.destinazione.join("0003_b.png").exists(),
             "una pagina non è un'immagine"
         );
         assert!(!r.destinazione.join("0003_b.png.parte").exists());
+        let log = log_in(&r.destinazione);
+        assert!(log.contains("0002 ERRORE (tentativo 1/2"), "{log}");
+        assert!(log.contains("riprovo tra 0 s"));
+        assert!(log.contains("0002 FALLITA dopo 2 tentativi"));
+        assert!(log.contains("http status: 404"));
+        assert!(log.contains("non è un'immagine"));
+        assert!(log.contains("FINE: con immagini mancanti. Scaricate 1, saltate 0, fallite 2"));
+        let _ = std::fs::remove_dir_all(&imp.cartella);
+    }
+
+    #[test]
+    fn errore_prima_delle_immagini_nel_log() {
+        struct Rotto;
+        impl Sito for Rotto {
+            fn nome(&self) -> &'static str {
+                "rotto"
+            }
+            fn riconosce(&self, _: &str) -> bool {
+                true
+            }
+            fn galleria(&self, _: &Web, _: &str, _: &dyn Fn(&str)) -> Result<Galleria> {
+                Err(anyhow!("il sito non risponde")).context("lettura della pagina")
+            }
+        }
+        let imp = imposta("rotto");
+        let r = scarica_da(
+            &Rotto,
+            "https://x.org/g/uno/",
+            &imp,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        );
+        assert!(r.is_err());
+        let cartella = imp.cartella.join("rotto").join("uno");
+        let log = log_in(&cartella);
+        assert!(log.contains("FINE: ERRORE"));
+        assert!(log.contains("lettura della pagina") && log.contains("il sito non risponde"));
         let _ = std::fs::remove_dir_all(&imp.cartella);
     }
 
@@ -423,18 +640,10 @@ mod test {
             }
         });
         assert!(r.is_err_and(|e| e.to_string() == "annullato"));
-        assert!(
-            imp.cartella
-                .join("Una_ galleria_")
-                .join("0001_a.png")
-                .is_file()
-        );
-        assert!(
-            !imp.cartella
-                .join("Una_ galleria_")
-                .join("0002_b.png")
-                .exists()
-        );
+        let cartella = imp.cartella.join("finto").join("x");
+        assert!(cartella.join("0001_a.png").is_file());
+        assert!(!cartella.join("0002_b.png").exists());
+        assert!(log_in(&cartella).contains("FINE: annullato dall'utente"));
         let _ = std::fs::remove_dir_all(&imp.cartella);
     }
 }

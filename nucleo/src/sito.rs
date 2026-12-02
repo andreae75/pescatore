@@ -47,6 +47,12 @@ pub trait Sito: Sync {
         bail!("{} non usa pagine intermedie ({pagina})", self.nome())
     }
 
+    /// Il nome della cartella dello scarico, ricavato dal solo indirizzo (così è stabile
+    /// e si conosce prima di leggere la pagina). Di solito l'ultimo pezzo del percorso.
+    fn nome_cartella(&self, url: &str) -> String {
+        ultimo_pezzo(url).unwrap_or_else(|| "senza-nome".into())
+    }
+
     fn formato(&self) -> Formato {
         Formato::Cbr
     }
@@ -88,6 +94,18 @@ pub fn trova(url: &str) -> Option<&'static dyn Sito> {
     SITI.iter().copied().find(|s| s.riconosce(url))
 }
 
+/// L'ultimo pezzo non vuoto del percorso di un indirizzo, senza `index.php` e simili.
+pub fn ultimo_pezzo(url: &str) -> Option<String> {
+    let senza = url.split(['?', '#']).next()?;
+    let resto = senza.split_once("://").map_or(senza, |(_, r)| r);
+    let percorso = resto.split_once('/')?.1;
+    percorso
+        .split('/')
+        .rev()
+        .find(|p| !p.is_empty() && !p.to_lowercase().starts_with("index"))
+        .map(str::to_string)
+}
+
 /// Toglie dai nomi i caratteri che Windows non accetta e i separatori di percorso.
 pub fn pulisci(nome: &str) -> String {
     let pulito: String = nome
@@ -118,6 +136,19 @@ mod test {
         assert_eq!(pulisci(".."), "senza_nome");
         assert_eq!(pulisci("  ciao  "), "ciao");
         assert!(!pulisci("../../etc/passwd").contains('/'));
+    }
+
+    #[test]
+    fn ultimo_pezzo_dell_indirizzo() {
+        assert_eq!(
+            ultimo_pezzo("https://hentai-ita.io/un-aiuto-dalla-mamma-1/?x=1").as_deref(),
+            Some("un-aiuto-dalla-mamma-1")
+        );
+        assert_eq!(
+            ultimo_pezzo("https://www.freexcafe.com/modella-uno/index2.php").as_deref(),
+            Some("modella-uno")
+        );
+        assert_eq!(ultimo_pezzo("https://example.com/"), None);
     }
 
     #[test]

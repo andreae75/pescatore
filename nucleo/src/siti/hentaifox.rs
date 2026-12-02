@@ -99,6 +99,10 @@ impl Sito for HentaiFox {
         Ok(Galleria { titolo, immagini })
     }
 
+    fn nome_cartella(&self, url: &str) -> String {
+        id_da_url(url).unwrap_or_else(|| "senza-nome".into())
+    }
+
     fn pausa(&self) -> Duration {
         Duration::from_millis(500)
     }

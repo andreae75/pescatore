@@ -134,6 +134,11 @@ impl Sito for HentaiIta {
         })
     }
 
+    /// Il nome del capitolo nell'indirizzo: `un-aiuto-dalla-mamma-1`.
+    fn nome_cartella(&self, url: &str) -> String {
+        nome_nell_indirizzo(url).unwrap_or_else(|| "senza-nome".into())
+    }
+
     fn solo_immagini(&self) -> bool {
         true
     }
@@ -177,6 +182,14 @@ mod test {
         );
         assert!(nome_nell_indirizzo("https://hentai-ita.io/").is_none());
         assert!(nome_nell_indirizzo("https://example.com/a/").is_none());
+    }
+
+    #[test]
+    fn cartella_dal_capitolo() {
+        assert_eq!(
+            HentaiIta.nome_cartella("https://hentai-ita.io/un-aiuto-dalla-mamma-1/"),
+            "un-aiuto-dalla-mamma-1"
+        );
     }
 
     #[test]
