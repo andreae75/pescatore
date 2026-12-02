@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 
-use crate::siti::{ehentai, freexcafe, hentaifox, quattrochan};
+use crate::siti::{ehentai, freexcafe, hentaifox, hentaiita, quattrochan};
 use crate::web::Web;
 
 /// Dove si trova l'immagine.
@@ -71,11 +71,12 @@ pub trait Sito: Sync {
     }
 }
 
-static SITI: [&dyn Sito; 4] = [
+static SITI: [&dyn Sito; 5] = [
     &quattrochan::QuattroChan,
     &ehentai::EHentai,
     &hentaifox::HentaiFox,
     &freexcafe::FreexCafe,
+    &hentaiita::HentaiIta,
 ];
 
 pub fn siti() -> &'static [&'static dyn Sito] {
@@ -132,6 +133,10 @@ mod test {
         assert_eq!(
             trova("https://hentaifox.com/gallery/101378/").map(|s| s.nome()),
             Some("hentaifox")
+        );
+        assert_eq!(
+            trova("https://hentai-ita.io/un-aiuto-dalla-mamma-1/").map(|s| s.nome()),
+            Some("hentai-ita")
         );
         assert!(trova("https://example.com/").is_none());
     }
