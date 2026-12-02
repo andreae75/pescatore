@@ -84,7 +84,7 @@ fn impacchetta(file: &[PathBuf], cbr: &Path) -> Result<()> {
     let mut file = file.to_vec();
     file.sort();
     let parte = cbr.with_extension("cbr.parte");
-    {
+    let scrivi = || -> Result<()> {
         let mut zip = zip::ZipWriter::new(File::create(&parte)?);
         let opzioni = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated);
@@ -97,9 +97,14 @@ fn impacchetta(file: &[PathBuf], cbr: &Path) -> Result<()> {
             std::io::copy(&mut File::open(f)?, &mut zip)?;
         }
         zip.finish()?;
+        std::fs::rename(&parte, cbr)?;
+        Ok(())
+    };
+    let esito = scrivi();
+    if esito.is_err() {
+        let _ = std::fs::remove_file(&parte);
     }
-    std::fs::rename(&parte, cbr)?;
-    Ok(())
+    esito
 }
 
 /// Cosa risponde il DNS per il sito di `url`: quando uno scarico fallisce subito, spesso
@@ -162,11 +167,44 @@ pub fn scarica_da(
     let radice = cartella_dello_scarico(sito, url, imp);
     std::fs::create_dir_all(&radice)
         .with_context(|| format!("creazione della cartella {}", radice.display()))?;
-    let mut registro = Registro::nuovo(&radice, sito.nome(), url);
+    // Due scarichi della stessa galleria insieme si pesterebbero (uno toglie le immagini
+    // che l'altro sta per impacchettare): il blocco sul file lo impedisce, anche fra
+    // due copie del programma, e sparisce da solo se il programma si chiude.
+    let file_blocco = radice.join(".pescatore.lock");
+    let mut blocco = fd_lock::RwLock::new(
+        std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(&file_blocco)
+            .with_context(|| format!("creazione di {}", file_blocco.display()))?,
+    );
+    let esito = match blocco.try_write() {
+        Ok(_guardia) => scarica_con_log(sito, url, imp, annulla, evento, &radice),
+        Err(_) => Err(anyhow!(
+            "Un altro scarico di questa galleria è già in corso ({})",
+            radice.display()
+        )),
+    };
+    drop(blocco);
+    let _ = std::fs::remove_file(&file_blocco);
+    esito
+}
+
+/// Lo scarico vero e proprio, con il suo log.
+fn scarica_con_log(
+    sito: &dyn Sito,
+    url: &str,
+    imp: &Impostazioni,
+    annulla: &AtomicBool,
+    evento: &mut dyn FnMut(Evento),
+    radice: &Path,
+) -> Result<Risultato> {
+    let mut registro = Registro::nuovo(radice, sito.nome(), url);
     if let Some(p) = registro.percorso() {
         evento(Evento::Registro(p.to_path_buf()));
     }
-    let esito = lavora(sito, url, imp, annulla, evento, &mut registro, &radice);
+    let esito = lavora(sito, url, imp, annulla, evento, &mut registro, radice);
     match &esito {
         Ok(r) => registro.riga(format!(
             "STATISTICHE: {} in {} - velocita media {}",
@@ -505,6 +543,41 @@ mod test {
     fn diagnosi_del_dns() {
         assert!(diagnosi_dns("https://localhost/x").starts_with("DNS: localhost -> "));
         assert!(diagnosi_dns("nessun indirizzo").contains("senza nome"));
+    }
+
+    #[test]
+    fn un_solo_scarico_alla_volta_per_cartella() {
+        let (base, _) = server();
+        let sito = Finto {
+            base,
+            percorsi: vec!["/ok/a.png"],
+            formato: Formato::Cartella,
+        };
+        let imp = imposta("blocco");
+        let cartella = cartella_dello_scarico(&sito, "x", &imp);
+        std::fs::create_dir_all(&cartella).unwrap();
+        // Un altro scarico (o un'altra copia del programma) tiene la cartella.
+        let mut altro = fd_lock::RwLock::new(
+            std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(false)
+                .open(cartella.join(".pescatore.lock"))
+                .unwrap(),
+        );
+        let tenuta = altro.try_write().unwrap();
+        let r = scarica_da(&sito, "x", &imp, &AtomicBool::new(false), &mut |_| {});
+        assert!(r.is_err_and(|e| e.to_string().contains("già in corso")));
+        assert!(
+            !cartella.join("0001_a.png").exists(),
+            "il secondo non deve scaricare nulla"
+        );
+        drop(tenuta);
+        // Libero il blocco, si può scaricare, e il file del blocco non resta.
+        let r = scarica_da(&sito, "x", &imp, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        assert_eq!(r.scaricate, 1);
+        assert!(!cartella.join(".pescatore.lock").exists());
+        let _ = std::fs::remove_dir_all(&imp.cartella);
     }
 
     #[test]
