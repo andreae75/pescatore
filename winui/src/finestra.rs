@@ -22,6 +22,7 @@ enum Messaggio {
     Rimuovi(u64),
     Apri(u64),
     ApriLog(u64),
+    ApriCartella,
     ApriImpostazioni,
     ApriSiti,
     ChiudiSiti,
@@ -47,11 +48,15 @@ struct Pescatore {
 
 /// Apre Esplora file sulla cartella, o sul file `.cbr` selezionato.
 fn mostra_in_esplora(percorso: &Path) {
+    use std::os::windows::process::CommandExt;
     let mut comando = std::process::Command::new("explorer");
     if percorso.is_dir() {
         comando.arg(percorso);
     } else {
-        comando.arg(format!("/select,{}", percorso.display()));
+        // Con gli spazi nel nome Esplora vuole le virgolette solo attorno al percorso
+        // (`/select,"C:\a b\c.cbr"`), non attorno a tutto l'argomento, che è quello
+        // che farebbe `arg`: in quel caso apre la cartella di casa.
+        comando.raw_arg(format!("/select,\"{}\"", percorso.display()));
     }
     let _ = comando.spawn();
 }
@@ -334,9 +339,11 @@ impl Pescatore {
             .close_button_text("Chiudi")
             .on_closed(vista.callback(|_| Messaggio::ChiudiImpostazioni))
             .content(StackPanel::new().spacing(8.0).children((
+                titolo("Sempre in primo piano"),
                 ToggleSwitch::new()
                     .is_on(self.impostazioni.in_primo_piano)
                     .on_toggled(vista.callback(Messaggio::PrimoPiano)),
+                nota("La finestra resta sopra le altre."),
                 titolo("Cartella di salvataggio"),
                 Grid::new()
                     .columns([GridLength::STAR, GridLength::Auto])
@@ -427,6 +434,10 @@ impl Component for Pescatore {
                 {
                     mostra_in_esplora(p);
                 }
+            }
+            Messaggio::ApriCartella => {
+                let _ = std::fs::create_dir_all(&self.impostazioni.cartella);
+                mostra_in_esplora(&self.impostazioni.cartella);
             }
             Messaggio::ApriImpostazioni => self.impostazioni_aperte = true,
             Messaggio::ApriSiti => self.siti_aperti = true,
@@ -527,13 +538,11 @@ impl Component for Pescatore {
             .grid_row(3)
             .columns([GridLength::STAR, GridLength::Auto])
             .children((
-                TextBlock::new()
-                    .text(self.impostazioni.cartella.display().to_string())
-                    .font_size(12.0)
-                    .opacity(0.7)
-                    .text_trimming(TextTrimming::CharacterEllipsis)
+                HyperlinkButton::new()
+                    .on_click(vista.message(Messaggio::ApriCartella))
                     .vertical_alignment(VerticalAlignment::Center)
-                    .grid_column(0),
+                    .grid_column(0)
+                    .content(self.impostazioni.cartella.display().to_string()),
                 StackPanel::new()
                     .orientation(Orientation::Horizontal)
                     .grid_column(1)
