@@ -72,6 +72,18 @@ impl Sito for HentaiFox {
         "hentaifox"
     }
 
+    fn indirizzo(&self) -> &'static str {
+        "https://hentaifox.com/"
+    }
+
+    fn cosa_scarica(&self) -> &'static str {
+        "Una galleria"
+    }
+
+    fn esempio(&self) -> &'static str {
+        "https://hentaifox.com/gallery/12345/"
+    }
+
     fn riconosce(&self, url: &str) -> bool {
         url.contains("hentaifox.com") && id_da_url(url).is_some()
     }

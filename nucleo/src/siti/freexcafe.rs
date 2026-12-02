@@ -114,6 +114,18 @@ impl Sito for FreexCafe {
         "freexcafe"
     }
 
+    fn indirizzo(&self) -> &'static str {
+        "https://www.freexcafe.com/"
+    }
+
+    fn cosa_scarica(&self) -> &'static str {
+        "Una galleria"
+    }
+
+    fn esempio(&self) -> &'static str {
+        "https://www.freexcafe.com/nome-galleria/index.php"
+    }
+
     fn riconosce(&self, url: &str) -> bool {
         url.contains("freexcafe.com")
     }

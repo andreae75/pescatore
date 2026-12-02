@@ -9,11 +9,13 @@ Nasce dalla raccolta di script Python `my-scripts`, che sostituisce.
 
 | Sito | Cosa scarica | Come lo lascia |
 |---|---|---|
-| 4chan | le immagini di un thread (`boards.4chan.org/<bacheca>/thread/<numero>`) | una cartella |
-| e-hentai / exhentai | una galleria (cookie facoltativi) | un file `.cbr` |
-| hentaifox | una galleria | un file `.cbr` |
-| freexcafe | una galleria | una cartella |
-| hentai-ita.io | un capitolo (le immagini sono tutte nella pagina) | un file `.cbr` |
+| [4chan](https://boards.4chan.org/) | le immagini di un thread (`boards.4chan.org/<bacheca>/thread/<numero>`) | una cartella |
+| [e-hentai / exhentai](https://e-hentai.org/) | una galleria (cookie facoltativi) | un file `.cbr` |
+| [hentaifox](https://hentaifox.com/) | una galleria | un file `.cbr` |
+| [freexcafe](https://www.freexcafe.com/) | una galleria | una cartella |
+| [hentai-ita.io](https://hentai-ita.io/) | un capitolo (le immagini sono tutte nella pagina) | un file `.cbr` |
+
+Nella finestra, il pulsante col mondo in basso apre l'elenco con i collegamenti e un indirizzo di esempio per ogni sito.
 
 Un file già scaricato si salta: se uno scarico si interrompe, rilanciandolo riparte da dov'era.
 Se qualche immagine fallisce il `.cbr` non si crea e la cartella resta.

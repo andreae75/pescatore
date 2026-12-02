@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use pescatore_nucleo::sito::siti;
 use pescatore_nucleo::{Formato, Impostazioni, formatta_byte, formatta_durata, formatta_velocita};
 use windows_reactor::*;
 
@@ -22,6 +23,8 @@ enum Messaggio {
     Apri(u64),
     ApriLog(u64),
     ApriImpostazioni,
+    ApriSiti,
+    ChiudiSiti,
     ChiudiImpostazioni,
     Cartella(String),
     Sfoglia,
@@ -38,6 +41,7 @@ struct Pescatore {
     indirizzo: String,
     errore: Option<String>,
     impostazioni_aperte: bool,
+    siti_aperti: bool,
     finestra_pronta: bool,
 }
 
@@ -266,6 +270,49 @@ impl Pescatore {
             .into()
     }
 
+    /// L'elenco dei siti che sappiamo leggere, ognuno con il suo collegamento.
+    fn siti_dialogo(&self, vista: &mut ViewContext<Self>) -> View {
+        let voci: Vec<(u64, View)> = siti()
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let riga: View = StackPanel::new()
+                    .spacing(1.0)
+                    .margin(Thickness::new(0.0, 0.0, 0.0, 10.0))
+                    .children((
+                        TextBlock::new()
+                            .text(s.nome())
+                            .font_weight(FontWeight::SEMI_BOLD),
+                        TextBlock::new().text(s.cosa_scarica()).font_size(12.0),
+                        // Il collegamento si apre nel browser; se l'indirizzo non va bene, resta il testo.
+                        HyperlinkButton::new()
+                            .navigate_uri(s.indirizzo())
+                            .map(|b| b.content(s.indirizzo()))
+                            .unwrap_or_else(|_| TextBlock::new().text(s.indirizzo()).into()),
+                        TextBlock::new()
+                            .text(format!("Esempio: {}", s.esempio()))
+                            .font_size(11.0)
+                            .opacity(0.65)
+                            .text_wrapping(TextWrapping::Wrap)
+                            .max_width(420.0),
+                    ))
+                    .into();
+                (i as u64, riga)
+            })
+            .collect();
+        ContentDialog::new()
+            .is_open(self.siti_aperti)
+            .title("Siti supportati")
+            .close_button_text("Chiudi")
+            .on_closed(vista.callback(|_| Messaggio::ChiudiSiti))
+            .content(
+                ScrollViewer::new()
+                    .max_height(380.0)
+                    .content(StackPanel::new().keyed_children(voci)),
+            )
+            .into()
+    }
+
     fn impostazioni_dialogo(&self, vista: &mut ViewContext<Self>) -> View {
         let formato = match self.impostazioni.formato {
             None => 0,
@@ -336,6 +383,7 @@ impl Component for Pescatore {
             indirizzo: String::new(),
             errore: None,
             impostazioni_aperte: false,
+            siti_aperti: false,
             finestra_pronta: false,
         }
     }
@@ -381,6 +429,8 @@ impl Component for Pescatore {
                 }
             }
             Messaggio::ApriImpostazioni => self.impostazioni_aperte = true,
+            Messaggio::ApriSiti => self.siti_aperti = true,
+            Messaggio::ChiudiSiti => self.siti_aperti = false,
             Messaggio::ChiudiImpostazioni => self.impostazioni_aperte = false,
             Messaggio::Cartella(t) => {
                 if !t.trim().is_empty() {
@@ -484,11 +534,21 @@ impl Component for Pescatore {
                     .text_trimming(TextTrimming::CharacterEllipsis)
                     .vertical_alignment(VerticalAlignment::Center)
                     .grid_column(0),
-                StackPanel::new().grid_column(1).children((Self::pulsante(
-                    Symbol::Setting,
-                    "Impostazioni",
-                    vista.message(Messaggio::ApriImpostazioni),
-                ),)),
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .grid_column(1)
+                    .children((
+                        Self::pulsante(
+                            Symbol::World,
+                            "Siti supportati",
+                            vista.message(Messaggio::ApriSiti),
+                        ),
+                        Self::pulsante(
+                            Symbol::Setting,
+                            "Impostazioni",
+                            vista.message(Messaggio::ApriImpostazioni),
+                        ),
+                    )),
             ));
 
         Border::new()
@@ -509,6 +569,7 @@ impl Component for Pescatore {
                         ScrollViewer::new().grid_row(2).content(elenco),
                         in_basso,
                         self.impostazioni_dialogo(vista),
+                        self.siti_dialogo(vista),
                     )),
             )
     }

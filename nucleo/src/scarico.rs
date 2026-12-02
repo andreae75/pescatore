@@ -430,6 +430,15 @@ mod test {
         fn nome(&self) -> &'static str {
             "finto"
         }
+        fn indirizzo(&self) -> &'static str {
+            "https://prova.test/"
+        }
+        fn cosa_scarica(&self) -> &'static str {
+            "Prova"
+        }
+        fn esempio(&self) -> &'static str {
+            "https://prova.test/x"
+        }
         fn riconosce(&self, _: &str) -> bool {
             true
         }
@@ -640,6 +649,15 @@ mod test {
         impl Sito for Rotto {
             fn nome(&self) -> &'static str {
                 "rotto"
+            }
+            fn indirizzo(&self) -> &'static str {
+                "https://prova.test/"
+            }
+            fn cosa_scarica(&self) -> &'static str {
+                "Prova"
+            }
+            fn esempio(&self) -> &'static str {
+                "https://prova.test/x"
             }
             fn riconosce(&self, _: &str) -> bool {
                 true

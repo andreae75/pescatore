@@ -37,6 +37,12 @@ pub enum Formato {
 
 pub trait Sito: Sync {
     fn nome(&self) -> &'static str;
+    /// La pagina principale del sito: il collegamento nell'elenco dei siti supportati.
+    fn indirizzo(&self) -> &'static str;
+    /// Cosa si scarica, in poche parole ("Un capitolo").
+    fn cosa_scarica(&self) -> &'static str;
+    /// Un indirizzo di esempio, di quelli che si incollano (lo riconosce `riconosce`).
+    fn esempio(&self) -> &'static str;
     fn riconosce(&self, url: &str) -> bool;
 
     /// Titolo e elenco delle immagini. `stato` riceve i messaggi di avanzamento.
@@ -149,6 +155,19 @@ mod test {
             Some("modella-uno")
         );
         assert_eq!(ultimo_pezzo("https://example.com/"), None);
+    }
+
+    #[test]
+    fn ogni_sito_ha_le_sue_informazioni() {
+        assert_eq!(siti().len(), 5);
+        for s in siti() {
+            assert!(s.indirizzo().starts_with("https://"), "{}", s.nome());
+            assert!(!s.cosa_scarica().is_empty(), "{}", s.nome());
+            // L'esempio è davvero di quel sito e dà una cartella.
+            assert_eq!(trova(s.esempio()).map(|t| t.nome()), Some(s.nome()));
+            assert!(!s.nome_cartella(s.esempio()).is_empty());
+            assert!(!s.nome_cartella(s.esempio()).contains('/'));
+        }
     }
 
     #[test]

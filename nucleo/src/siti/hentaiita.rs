@@ -109,6 +109,18 @@ impl Sito for HentaiIta {
         "hentai-ita"
     }
 
+    fn indirizzo(&self) -> &'static str {
+        "https://hentai-ita.io/"
+    }
+
+    fn cosa_scarica(&self) -> &'static str {
+        "Un capitolo"
+    }
+
+    fn esempio(&self) -> &'static str {
+        "https://hentai-ita.io/nome-del-capitolo/"
+    }
+
     fn riconosce(&self, url: &str) -> bool {
         nome_nell_indirizzo(url).is_some()
     }

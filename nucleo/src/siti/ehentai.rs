@@ -97,6 +97,18 @@ impl Sito for EHentai {
         "e-hentai"
     }
 
+    fn indirizzo(&self) -> &'static str {
+        "https://e-hentai.org/"
+    }
+
+    fn cosa_scarica(&self) -> &'static str {
+        "Una galleria (anche exhentai, con i cookie)"
+    }
+
+    fn esempio(&self) -> &'static str {
+        "https://e-hentai.org/g/123456/abcdef1234/"
+    }
+
     fn riconosce(&self, url: &str) -> bool {
         (url.contains("e-hentai.org/g/") || url.contains("exhentai.org/g/"))
             && Regex::new(r"/g/\d+/").is_ok_and(|r| r.is_match(url))

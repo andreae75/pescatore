@@ -60,6 +60,18 @@ impl Sito for QuattroChan {
         "4chan"
     }
 
+    fn indirizzo(&self) -> &'static str {
+        "https://boards.4chan.org/"
+    }
+
+    fn cosa_scarica(&self) -> &'static str {
+        "Le immagini di un thread"
+    }
+
+    fn esempio(&self) -> &'static str {
+        "https://boards.4chan.org/g/thread/12345678"
+    }
+
     fn riconosce(&self, url: &str) -> bool {
         parti(url).is_some()
     }
