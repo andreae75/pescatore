@@ -8,6 +8,7 @@ use crate::sito::Formato;
 
 const GRUPPO: &str = "[Pescatore]";
 
+#[derive(Clone)]
 pub struct Impostazioni {
     /// Dove si salvano le gallerie.
     pub cartella: PathBuf,

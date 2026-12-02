@@ -1,0 +1,16 @@
+[package]
+name = "pescatore-winui"
+version = "0.1.0"
+edition = "2024"
+description = "Pescatore con la finestra WinUI 3"
+license = "MIT"
+
+[[bin]]
+name = "Pescatore"
+path = "src/main.rs"
+
+[target.'cfg(windows)'.dependencies]
+anyhow = "1"
+pescatore-nucleo = { path = "../nucleo" }
+rfd = "0.15"
+windows-reactor = "0.100"

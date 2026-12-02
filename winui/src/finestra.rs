@@ -1,0 +1,455 @@
+//! La finestra: indirizzo in alto, coda degli scarichi al centro, cartella e impostazioni in fondo.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use pescatore_nucleo::{Formato, Impostazioni};
+use windows_reactor::*;
+
+use crate::coda::{Coda, Scarico, Stato};
+
+const FORMATI: [&str; 3] = ["Automatico", "Cartella", "File CBR"];
+
+#[derive(Clone)]
+enum Messaggio {
+    Tick,
+    Indirizzo(String),
+    Aggiungi,
+    Annulla(u64),
+    Riprova(u64),
+    Rimuovi(u64),
+    Apri(u64),
+    ApriImpostazioni,
+    ChiudiImpostazioni,
+    Cartella(String),
+    Sfoglia,
+    Scelta(Option<PathBuf>),
+    Formato(Option<usize>),
+    Cookie(String),
+}
+
+struct Pescatore {
+    coda: Coda,
+    scarichi: Vec<Scarico>,
+    impostazioni: Impostazioni,
+    indirizzo: String,
+    errore: Option<String>,
+    impostazioni_aperte: bool,
+}
+
+/// Apre Esplora file sulla cartella, o sul file `.cbr` selezionato.
+fn mostra_in_esplora(percorso: &Path) {
+    let mut comando = std::process::Command::new("explorer");
+    if percorso.is_dir() {
+        comando.arg(percorso);
+    } else {
+        comando.arg(format!("/select,{}", percorso.display()));
+    }
+    let _ = comando.spawn();
+}
+
+fn riquadro(icona: Symbol, colore: Color) -> View {
+    Border::new()
+        .width(34.0)
+        .height(34.0)
+        .corner_radius(CornerRadius::uniform(8.0))
+        .background(colore)
+        .content(
+            SymbolIcon::new()
+                .symbol(icona)
+                .horizontal_alignment(HorizontalAlignment::Center)
+                .vertical_alignment(VerticalAlignment::Center),
+        )
+        .into()
+}
+
+impl Pescatore {
+    fn pulsante(icona: Symbol, descrizione: &str, al_clic: Callback<()>) -> View {
+        Button::new()
+            .style(ButtonStyle::Subtle)
+            .on_click(al_clic)
+            .automation_name(descrizione)
+            .content(SymbolIcon::new().symbol(icona))
+            .tooltip(descrizione)
+    }
+
+    fn aggiungi(&mut self) {
+        let mut ok = false;
+        let mut errori = Vec::new();
+        // Più indirizzi insieme: separati da spazi o a capo.
+        for pezzo in self.indirizzo.split_whitespace() {
+            match self.coda.aggiungi(pezzo, &self.impostazioni) {
+                Ok(()) => ok = true,
+                Err(e) => errori.push(e),
+            }
+        }
+        if ok {
+            self.indirizzo.clear();
+        }
+        self.errore = (!errori.is_empty()).then(|| errori.join("\n"));
+    }
+
+    fn riga(&self, s: &Scarico, vista: &mut ViewContext<Self>) -> View {
+        let id = s.id;
+        let (icona, colore) = match &s.stato {
+            Stato::InAttesa => (Symbol::Clock, Color::argb(40, 128, 128, 128)),
+            Stato::InCorso => (Symbol::Download, Color::argb(60, 0, 120, 212)),
+            Stato::Finito(_) => (Symbol::Accept, Color::argb(60, 16, 124, 16)),
+            Stato::ConErrori(..) | Stato::Fallito(_) => {
+                (Symbol::Important, Color::argb(60, 196, 43, 28))
+            }
+            Stato::Annullato => (Symbol::Cancel, Color::argb(40, 128, 128, 128)),
+        };
+        let nome = if s.titolo.is_empty() {
+            &s.url
+        } else {
+            &s.titolo
+        };
+        let dettaglio = match &s.stato {
+            Stato::InAttesa => "in attesa".to_string(),
+            Stato::InCorso if s.totale == 0 => {
+                if s.messaggio.is_empty() {
+                    "leggo la pagina…".into()
+                } else {
+                    s.messaggio.clone()
+                }
+            }
+            Stato::InCorso if !s.messaggio.is_empty() => {
+                format!("{} di {} · {}", s.fatte, s.totale, s.messaggio)
+            }
+            Stato::InCorso => format!("{} di {} immagini", s.fatte, s.totale),
+            Stato::Finito(p) => format!(
+                "{} immagini · {}",
+                s.totale,
+                p.file_name().unwrap_or_default().to_string_lossy()
+            ),
+            Stato::ConErrori(_, n) => {
+                format!("{n} immagini mancanti: la cartella resta, puoi riprovare")
+            }
+            Stato::Annullato => "annullato".into(),
+            Stato::Fallito(e) => e.clone(),
+        };
+        let sotto = format!("{} · {dettaglio}", s.sito);
+
+        let mut centro: Vec<View> = vec![
+            TextBlock::new()
+                .text(nome.clone())
+                .font_weight(FontWeight::SEMI_BOLD)
+                .text_trimming(TextTrimming::CharacterEllipsis)
+                .max_lines(1)
+                .into(),
+            TextBlock::new()
+                .text(sotto)
+                .font_size(12.0)
+                .text_trimming(TextTrimming::CharacterEllipsis)
+                .max_lines(1)
+                .into(),
+        ];
+        if s.stato == Stato::InCorso {
+            centro.push(
+                ProgressBar::new()
+                    .minimum(0.0)
+                    .maximum(s.totale.max(1) as f64)
+                    .value(s.fatte as f64)
+                    .is_indeterminate(s.totale == 0)
+                    .into(),
+            );
+        }
+
+        let azioni: Vec<View> = match &s.stato {
+            Stato::InAttesa | Stato::InCorso => vec![Self::pulsante(
+                Symbol::Cancel,
+                "Annulla",
+                vista.callback(move |()| Messaggio::Annulla(id)),
+            )],
+            Stato::Finito(_) => vec![
+                Self::pulsante(
+                    Symbol::Folder,
+                    "Mostra in Esplora file",
+                    vista.callback(move |()| Messaggio::Apri(id)),
+                ),
+                Self::pulsante(
+                    Symbol::Clear,
+                    "Togli dall'elenco",
+                    vista.callback(move |()| Messaggio::Rimuovi(id)),
+                ),
+            ],
+            _ => vec![
+                Self::pulsante(
+                    Symbol::Refresh,
+                    "Riprova",
+                    vista.callback(move |()| Messaggio::Riprova(id)),
+                ),
+                Self::pulsante(
+                    Symbol::Clear,
+                    "Togli dall'elenco",
+                    vista.callback(move |()| Messaggio::Rimuovi(id)),
+                ),
+            ],
+        };
+
+        Grid::new()
+            .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
+            .column_spacing(10.0)
+            .margin(Thickness::new(0.0, 6.0, 0.0, 6.0))
+            .children((
+                riquadro(icona, colore),
+                StackPanel::new()
+                    .spacing(2.0)
+                    .grid_column(1)
+                    .keyed_children(
+                        centro
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, v)| (i as u64, v))
+                            .collect::<Vec<_>>(),
+                    ),
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .grid_column(2)
+                    .keyed_children(
+                        azioni
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, v)| (i as u64, v))
+                            .collect::<Vec<_>>(),
+                    ),
+            ))
+            .into()
+    }
+
+    fn impostazioni_dialogo(&self, vista: &mut ViewContext<Self>) -> View {
+        let formato = match self.impostazioni.formato {
+            None => 0,
+            Some(Formato::Cartella) => 1,
+            Some(Formato::Cbr) => 2,
+        };
+        let titolo = |t: &str| TextBlock::new().text(t).font_weight(FontWeight::SEMI_BOLD);
+        let nota = |t: &str| {
+            TextBlock::new()
+                .text(t)
+                .font_size(12.0)
+                .text_wrapping(TextWrapping::Wrap)
+                .max_width(380.0)
+                .horizontal_alignment(HorizontalAlignment::Left)
+        };
+        ContentDialog::new()
+            .is_open(self.impostazioni_aperte)
+            .title("Impostazioni")
+            .close_button_text("Chiudi")
+            .on_closed(vista.callback(|_| Messaggio::ChiudiImpostazioni))
+            .content(StackPanel::new().spacing(8.0).children((
+                titolo("Cartella di salvataggio"),
+                Grid::new()
+                    .columns([GridLength::STAR, GridLength::Auto])
+                    .column_spacing(6.0)
+                    .children((
+                        TextBox::new()
+                            .text(self.impostazioni.cartella.display().to_string())
+                            .on_text_changed(vista.callback(Messaggio::Cartella))
+                            .grid_column(0),
+                        Button::new()
+                            .grid_column(1)
+                            .on_click(vista.message(Messaggio::Sfoglia))
+                            .content("Sfoglia…"),
+                    )),
+                titolo("Formato"),
+                ComboBox::new()
+                    .items_source(FORMATI)
+                    .selected_index(formato)
+                    .on_selection_changed(vista.callback(Messaggio::Formato)),
+                nota("Automatico: 4chan e freexcafe in una cartella, gli altri siti in un file CBR."),
+                titolo("Cookie di e-hentai (facoltativo)"),
+                TextBox::new()
+                    .text(self.impostazioni.cookie_ehentai.clone().unwrap_or_default())
+                    .placeholder_text("ipb_member_id=…; ipb_pass_hash=…; sk=…")
+                    .on_text_changed(
+                        vista.callback(Messaggio::Cookie),
+                    ),
+                nota("Restano solo in questo PC, nel file delle impostazioni."),
+            )))
+            .into()
+    }
+}
+
+impl Component for Pescatore {
+    type Input = ();
+    type Message = Messaggio;
+
+    fn create(_: &(), contesto: &ComponentContext<Self>) -> Self {
+        Self::tick(contesto);
+        Pescatore {
+            coda: Coda::default(),
+            scarichi: Vec::new(),
+            impostazioni: Impostazioni::carica(),
+            indirizzo: String::new(),
+            errore: None,
+            impostazioni_aperte: false,
+        }
+    }
+
+    fn update(&mut self, messaggio: Messaggio, contesto: &ComponentContext<Self>) {
+        match messaggio {
+            Messaggio::Tick => {
+                self.scarichi = self.coda.foto();
+                Self::tick(contesto);
+            }
+            Messaggio::Indirizzo(t) => self.indirizzo = t,
+            Messaggio::Aggiungi => {
+                self.aggiungi();
+                self.scarichi = self.coda.foto();
+            }
+            Messaggio::Annulla(id) => self.coda.annulla(id),
+            Messaggio::Riprova(id) => self.coda.riprova(id),
+            Messaggio::Rimuovi(id) => self.coda.rimuovi(id),
+            Messaggio::Apri(id) => {
+                if let Some(Stato::Finito(p)) =
+                    self.scarichi.iter().find(|s| s.id == id).map(|s| &s.stato)
+                {
+                    mostra_in_esplora(p);
+                }
+            }
+            Messaggio::ApriImpostazioni => self.impostazioni_aperte = true,
+            Messaggio::ChiudiImpostazioni => self.impostazioni_aperte = false,
+            Messaggio::Cartella(t) => {
+                if !t.trim().is_empty() {
+                    self.impostazioni.cartella = t.trim().into();
+                    self.impostazioni.salva();
+                }
+            }
+            // La finestra di scelta gira su un altro thread: dentro il ciclo della finestra la farebbe rientrare in sé stessa.
+            Messaggio::Sfoglia => {
+                contesto.spawn_background(|_| {
+                    Messaggio::Scelta(
+                        rfd::FileDialog::new()
+                            .set_title("Cartella di salvataggio")
+                            .pick_folder(),
+                    )
+                });
+            }
+            Messaggio::Scelta(Some(p)) => {
+                self.impostazioni.cartella = p;
+                self.impostazioni.salva();
+            }
+            Messaggio::Scelta(None) => {}
+            Messaggio::Formato(i) => {
+                self.impostazioni.formato = match i {
+                    Some(1) => Some(Formato::Cartella),
+                    Some(2) => Some(Formato::Cbr),
+                    _ => None,
+                };
+                self.impostazioni.salva();
+            }
+            Messaggio::Cookie(t) => {
+                self.impostazioni.cookie_ehentai =
+                    Some(t.trim().to_string()).filter(|c| !c.is_empty());
+                self.impostazioni.salva();
+            }
+        }
+    }
+
+    fn view(&self, _: &(), vista: &mut ViewContext<Self>) -> View {
+        vista.window_title("Pescatore");
+        vista.window_visuals(WindowVisuals::new().client_size(600.0, 520.0));
+
+        let in_alto = Grid::new()
+            .grid_row(0)
+            .columns([GridLength::STAR, GridLength::Auto])
+            .column_spacing(8.0)
+            .children((
+                TextBox::new()
+                    .text(self.indirizzo.clone())
+                    .placeholder_text("Incolla l'indirizzo di una galleria o di un thread")
+                    .on_text_changed(vista.callback(Messaggio::Indirizzo))
+                    .grid_column(0),
+                Button::new()
+                    .style(ButtonStyle::Accent)
+                    .grid_column(1)
+                    .on_click(vista.message(Messaggio::Aggiungi))
+                    .content("Aggiungi"),
+            ));
+
+        let errore: View = match &self.errore {
+            Some(e) => TextBlock::new()
+                .text(e.clone())
+                .font_size(12.0)
+                .foreground(ThemeBrush::SystemCritical)
+                .text_wrapping(TextWrapping::Wrap)
+                .into(),
+            None => View::empty(),
+        };
+
+        let elenco: View = if self.scarichi.is_empty() {
+            TextBlock::new()
+                .text("Nessuno scarico. Incolla un indirizzo qui sopra.")
+                .foreground(ThemeBrush::PrimaryText)
+                .opacity(0.6)
+                .margin(Thickness::new(0.0, 24.0, 0.0, 0.0))
+                .into()
+        } else {
+            StackPanel::new()
+                .keyed_children(
+                    self.scarichi
+                        .iter()
+                        .map(|s| (s.id, self.riga(s, vista)))
+                        .collect::<Vec<_>>(),
+                )
+                .into()
+        };
+
+        let in_basso = Grid::new()
+            .grid_row(3)
+            .columns([GridLength::STAR, GridLength::Auto])
+            .children((
+                TextBlock::new()
+                    .text(self.impostazioni.cartella.display().to_string())
+                    .font_size(12.0)
+                    .opacity(0.7)
+                    .text_trimming(TextTrimming::CharacterEllipsis)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .grid_column(0),
+                StackPanel::new().grid_column(1).children((Self::pulsante(
+                    Symbol::Setting,
+                    "Impostazioni",
+                    vista.message(Messaggio::ApriImpostazioni),
+                ),)),
+            ));
+
+        Border::new()
+            .background(ThemeBrush::SolidBackground)
+            .padding(Thickness::uniform(14.0))
+            .content(
+                Grid::new()
+                    .rows([
+                        GridLength::Auto,
+                        GridLength::Auto,
+                        GridLength::STAR,
+                        GridLength::Auto,
+                    ])
+                    .row_spacing(8.0)
+                    .children((
+                        in_alto,
+                        StackPanel::new().grid_row(1).children((errore,)),
+                        ScrollViewer::new().grid_row(2).content(elenco),
+                        in_basso,
+                        self.impostazioni_dialogo(vista),
+                    )),
+            )
+    }
+}
+
+impl Pescatore {
+    /// Ogni quarto di secondo si rilegge lo stato degli scarichi.
+    fn tick(contesto: &ComponentContext<Self>) {
+        contesto.spawn_background(|_| {
+            std::thread::sleep(Duration::from_millis(250));
+            Messaggio::Tick
+        });
+    }
+}
+
+pub fn avvia() {
+    if let Err(e) = App::run_component::<Pescatore>(()) {
+        eprintln!("Impossibile aprire la finestra: {e}");
+    }
+}
