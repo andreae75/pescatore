@@ -102,6 +102,37 @@ fn impacchetta(file: &[PathBuf], cbr: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Cosa risponde il DNS per il sito di `url`: quando uno scarico fallisce subito, spesso
+/// è un filtro DNS (AdGuard, Pi-hole…) che risponde 0.0.0.0 o con una pagina di blocco.
+fn diagnosi_dns(url: &str) -> String {
+    use std::net::ToSocketAddrs;
+    let Some(host) = url
+        .split("://")
+        .nth(1)
+        .and_then(|r| r.split(['/', ':', '?', '#']).next())
+        .filter(|h| !h.is_empty())
+    else {
+        return "DNS: indirizzo senza nome del sito".into();
+    };
+    match (host, 443).to_socket_addrs() {
+        Ok(indirizzi) => {
+            let ip: Vec<String> = indirizzi.map(|a| a.ip().to_string()).collect();
+            let nullo = !ip.is_empty() && ip.iter().all(|i| i == "0.0.0.0" || i == "::");
+            // 94.140.14.35 è la pagina di blocco di AdGuard DNS.
+            let adguard = ip.iter().any(|i| i == "94.140.14.35");
+            let nota = if nullo {
+                " - ATTENZIONE: il DNS risponde 0.0.0.0: il sito è bloccato da un filtro DNS"
+            } else if adguard {
+                " - ATTENZIONE: è l'indirizzo della pagina di blocco di AdGuard DNS: il sito è bloccato dal filtro"
+            } else {
+                ""
+            };
+            format!("DNS: {host} -> {}{nota}", ip.join(", "))
+        }
+        Err(e) => format!("DNS: {host} non si risolve: {e}"),
+    }
+}
+
 /// La cartella di uno scarico: `<cartella>/<sito>/<nome dall'indirizzo>`.
 pub fn cartella_dello_scarico(sito: &dyn Sito, url: &str, imp: &Impostazioni) -> PathBuf {
     imp.cartella
@@ -159,7 +190,10 @@ pub fn scarica_da(
             r.destinazione.display()
         )),
         Err(e) if e.to_string() == "annullato" => registro.riga("FINE: annullato dall'utente"),
-        Err(e) => registro.riga(format!("FINE: ERRORE\n{e:?}")),
+        Err(e) => {
+            registro.riga(diagnosi_dns(url));
+            registro.riga(format!("FINE: ERRORE\n{e:?}"));
+        }
     }
     esito
 }
@@ -459,6 +493,12 @@ mod test {
     }
 
     #[test]
+    fn diagnosi_del_dns() {
+        assert!(diagnosi_dns("https://localhost/x").starts_with("DNS: localhost -> "));
+        assert!(diagnosi_dns("nessun indirizzo").contains("senza nome"));
+    }
+
+    #[test]
     fn nomi_dagli_indirizzi() {
         assert_eq!(file_da_url("https://x.org/a/b/foto.jpg?k=1#z"), "foto.jpg");
         assert_eq!(file_da_url("https://x.org/"), "immagine");
@@ -621,6 +661,7 @@ mod test {
         let log = log_in(&cartella);
         assert!(log.contains("FINE: ERRORE"));
         assert!(log.contains("lettura della pagina") && log.contains("il sito non risponde"));
+        assert!(log.contains("DNS: x.org"), "{log}");
         let _ = std::fs::remove_dir_all(&imp.cartella);
     }
 
