@@ -16,6 +16,8 @@ pub struct Impostazioni {
     pub formato: Option<Formato>,
     /// Per e-hentai, come `ipb_member_id=…; ipb_pass_hash=…; sk=…`.
     pub cookie_ehentai: Option<String>,
+    /// Solo Windows: su GNOME ci pensa il gestore delle finestre.
+    pub in_primo_piano: bool,
 }
 
 impl Default for Impostazioni {
@@ -27,6 +29,7 @@ impl Default for Impostazioni {
                 .join("Pescatore"),
             formato: None,
             cookie_ehentai: None,
+            in_primo_piano: false,
         }
     }
 }
@@ -82,6 +85,7 @@ impl Impostazioni {
                         _ => None,
                     }
                 }
+                "in_primo_piano" => imp.in_primo_piano = valore.parse().unwrap_or(false),
                 "cookie_ehentai" => {
                     imp.cookie_ehentai = Some(valore.to_string()).filter(|v| !v.is_empty())
                 }
@@ -98,8 +102,9 @@ impl Impostazioni {
             Some(Formato::Cbr) => "cbr",
         };
         format!(
-            "{GRUPPO}\ncartella={}\nformato={formato}\ncookie_ehentai={}\n",
+            "{GRUPPO}\ncartella={}\nformato={formato}\nin_primo_piano={}\ncookie_ehentai={}\n",
             self.cartella.display(),
+            self.in_primo_piano,
             self.cookie_ehentai.as_deref().unwrap_or("")
         )
     }
@@ -112,10 +117,11 @@ mod test {
     #[test]
     fn scrive_e_rilegge() {
         let imp = Impostazioni::da_testo(
-            "[Pescatore]\ncartella=D:\\Foto\nformato=cbr\ncookie_ehentai=sk=1; ipb_member_id=2\n",
+            "[Pescatore]\ncartella=D:\\Foto\nformato=cbr\nin_primo_piano=true\ncookie_ehentai=sk=1; ipb_member_id=2\n",
         );
         assert_eq!(imp.cartella, PathBuf::from("D:\\Foto"));
         assert_eq!(imp.formato, Some(Formato::Cbr));
+        assert!(imp.in_primo_piano);
         assert_eq!(
             imp.cookie("cookie_ehentai").as_deref(),
             Some("sk=1; ipb_member_id=2")
@@ -127,7 +133,7 @@ mod test {
     #[test]
     fn senza_file_valgono_i_predefiniti() {
         let imp = Impostazioni::da_testo("");
-        assert!(imp.formato.is_none() && imp.cookie_ehentai.is_none());
+        assert!(imp.formato.is_none() && imp.cookie_ehentai.is_none() && !imp.in_primo_piano);
         assert!(imp.cartella.ends_with("Pescatore"));
     }
 }

@@ -7,6 +7,7 @@ use pescatore_nucleo::{Formato, Impostazioni};
 use windows_reactor::*;
 
 use crate::coda::{Coda, Scarico, Stato};
+use crate::{icona, primopiano};
 
 const FORMATI: [&str; 3] = ["Automatico", "Cartella", "File CBR"];
 
@@ -26,6 +27,7 @@ enum Messaggio {
     Scelta(Option<PathBuf>),
     Formato(Option<usize>),
     Cookie(String),
+    PrimoPiano(bool),
 }
 
 struct Pescatore {
@@ -35,6 +37,7 @@ struct Pescatore {
     indirizzo: String,
     errore: Option<String>,
     impostazioni_aperte: bool,
+    finestra_pronta: bool,
 }
 
 /// Apre Esplora file sulla cartella, o sul file `.cbr` selezionato.
@@ -239,6 +242,9 @@ impl Pescatore {
             .close_button_text("Chiudi")
             .on_closed(vista.callback(|_| Messaggio::ChiudiImpostazioni))
             .content(StackPanel::new().spacing(8.0).children((
+                ToggleSwitch::new()
+                    .is_on(self.impostazioni.in_primo_piano)
+                    .on_toggled(vista.callback(Messaggio::PrimoPiano)),
                 titolo("Cartella di salvataggio"),
                 Grid::new()
                     .columns([GridLength::STAR, GridLength::Auto])
@@ -285,12 +291,21 @@ impl Component for Pescatore {
             indirizzo: String::new(),
             errore: None,
             impostazioni_aperte: false,
+            finestra_pronta: false,
         }
     }
 
     fn update(&mut self, messaggio: Messaggio, contesto: &ComponentContext<Self>) {
         match messaggio {
             Messaggio::Tick => {
+                // Al primo giro la finestra esiste di sicuro.
+                if !self.finestra_pronta {
+                    self.finestra_pronta = true;
+                    icona::applica();
+                    if self.impostazioni.in_primo_piano {
+                        primopiano::imposta(true);
+                    }
+                }
                 self.scarichi = self.coda.foto();
                 Self::tick(contesto);
             }
@@ -340,6 +355,11 @@ impl Component for Pescatore {
                 };
                 self.impostazioni.salva();
             }
+            Messaggio::PrimoPiano(si) => {
+                self.impostazioni.in_primo_piano = si;
+                primopiano::imposta(si);
+                self.impostazioni.salva();
+            }
             Messaggio::Cookie(t) => {
                 self.impostazioni.cookie_ehentai =
                     Some(t.trim().to_string()).filter(|c| !c.is_empty());
@@ -350,7 +370,7 @@ impl Component for Pescatore {
 
     fn view(&self, _: &(), vista: &mut ViewContext<Self>) -> View {
         vista.window_title("Pescatore");
-        vista.window_visuals(WindowVisuals::new().client_size(600.0, 520.0));
+        vista.window_visuals(WindowVisuals::new().client_size(600.0, 560.0));
 
         let in_alto = Grid::new()
             .grid_row(0)

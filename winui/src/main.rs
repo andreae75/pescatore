@@ -8,6 +8,10 @@
 mod coda;
 #[cfg(windows)]
 mod finestra;
+#[cfg(windows)]
+mod icona;
+#[cfg(windows)]
+mod primopiano;
 
 #[cfg(windows)]
 fn main() {
