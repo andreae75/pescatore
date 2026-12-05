@@ -121,6 +121,13 @@ impl Coda {
             .retain(|s| s.id != id || s.stato == Stato::InCorso);
     }
 
+    /// Toglie in un colpo quelli finiti senza errori; gli altri restano, da riprovare.
+    pub fn togli_completati(&self) {
+        self.dentro()
+            .elenco
+            .retain(|s| !matches!(s.stato, Stato::Finito(_)));
+    }
+
     /// Il thread che li fa uno dopo l'altro, finché ce ne sono.
     fn avvia(&self) {
         {

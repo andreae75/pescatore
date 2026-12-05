@@ -21,6 +21,7 @@ enum Messaggio {
     Annulla(u64),
     Riprova(u64),
     Rimuovi(u64),
+    TogliCompletati,
     Apri(u64),
     ApriLog(u64),
     ApriCartella,
@@ -424,6 +425,10 @@ impl Component for Pescatore {
             Messaggio::Annulla(id) => self.coda.annulla(id),
             Messaggio::Riprova(id) => self.coda.riprova(id),
             Messaggio::Rimuovi(id) => self.coda.rimuovi(id),
+            Messaggio::TogliCompletati => {
+                self.coda.togli_completati();
+                self.scarichi = self.coda.foto();
+            }
             Messaggio::ApriLog(id) => {
                 if let Some(p) = self
                     .scarichi
@@ -541,6 +546,21 @@ impl Component for Pescatore {
                 .into()
         };
 
+        // C'è solo quando c'è qualcosa da togliere.
+        let completati = self
+            .scarichi
+            .iter()
+            .filter(|s| matches!(s.stato, Stato::Finito(_)))
+            .count();
+        let togli: View = if completati > 0 {
+            Button::new()
+                .on_click(vista.message(Messaggio::TogliCompletati))
+                .margin(Thickness::new(0.0, 0.0, 8.0, 0.0))
+                .content(format!("Togli completati ({completati})"))
+        } else {
+            StackPanel::new().into()
+        };
+
         let in_basso = Grid::new()
             .grid_row(3)
             .columns([GridLength::STAR, GridLength::Auto])
@@ -554,6 +574,7 @@ impl Component for Pescatore {
                     .orientation(Orientation::Horizontal)
                     .grid_column(1)
                     .children((
+                        togli,
                         Self::pulsante(
                             Symbol::World,
                             "Siti supportati",
