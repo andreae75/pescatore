@@ -5,6 +5,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[cfg(windows)]
+mod appunti;
+#[cfg(windows)]
 mod coda;
 #[cfg(windows)]
 mod finestra;

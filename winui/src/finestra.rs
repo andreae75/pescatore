@@ -7,6 +7,7 @@ use pescatore_nucleo::sito::siti;
 use pescatore_nucleo::{Formato, Impostazioni, formatta_byte, formatta_durata, formatta_velocita};
 use windows_reactor::*;
 
+use crate::appunti::Appunti;
 use crate::coda::{Coda, Scarico, Stato};
 use crate::{icona, primopiano};
 
@@ -44,6 +45,7 @@ struct Pescatore {
     impostazioni_aperte: bool,
     siti_aperti: bool,
     finestra_pronta: bool,
+    appunti: Appunti,
 }
 
 /// Apre Esplora file sulla cartella, o sul file `.cbr` selezionato.
@@ -392,6 +394,7 @@ impl Component for Pescatore {
             impostazioni_aperte: false,
             siti_aperti: false,
             finestra_pronta: false,
+            appunti: Appunti::nuovi(),
         }
     }
 
@@ -405,6 +408,10 @@ impl Component for Pescatore {
                     if self.impostazioni.in_primo_piano {
                         primopiano::imposta(true);
                     }
+                }
+                if let Some(indirizzi) = self.appunti.novita() {
+                    self.indirizzo = indirizzi;
+                    self.errore = None;
                 }
                 self.scarichi = self.coda.foto();
                 Self::tick(contesto);
