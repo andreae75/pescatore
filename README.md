@@ -3,6 +3,8 @@
 Scarica gallerie di immagini da alcuni siti, in Rust. Come Rustabile: una parte comune
 (`nucleo/`) e due finestre: WinUI 3 per Windows (`winui/`) e GTK4 per Linux (da fare).
 
+Fa parte di **Rustbox**, una raccolta di programmini in Rust: [Pescatore](https://github.com/andreae75/pescatore) (scarica gallerie), [Retino](https://github.com/andreae75/retino) (legge i fumetti), [Ferry](https://github.com/andreae75/ferry) (copia e sposta file) e [Rustabile](https://github.com/andreae75/rustabile) (musica).
+
 Nasce dalla raccolta di script Python `my-scripts`, che sostituisce.
 
 ## Siti

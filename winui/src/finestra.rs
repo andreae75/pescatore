@@ -71,21 +71,13 @@ struct Pescatore {
 }
 
 /// Apre Esplora file sulla cartella, o sul file `.cbr` selezionato.
-/// Apre il fumetto in Retino, il visualizzatore che sta accanto a Pescatore
-/// (`…\Retino\Retino.exe` vicino a `…\Pescatore\`, o nella stessa cartella);
+/// Apre il fumetto in Retino, che sta nella stessa cartella di Pescatore (`C:\Bin\Rustbox`);
 /// senza Retino lo mostra in Esplora file.
 fn leggi(percorso: &Path) {
-    let qui = std::env::current_exe().ok();
-    let cartella = qui.as_deref().and_then(Path::parent);
-    let retino = [
-        cartella
-            .and_then(Path::parent)
-            .map(|c| c.join("Retino").join("Retino.exe")),
-        cartella.map(|c| c.join("Retino.exe")),
-    ]
-    .into_iter()
-    .flatten()
-    .find(|p| p.is_file());
+    let retino = std::env::current_exe()
+        .ok()
+        .and_then(|e| Some(e.parent()?.join("Retino.exe")))
+        .filter(|r| r.is_file());
     match retino {
         Some(r) => {
             let _ = std::process::Command::new(r).arg(percorso).spawn();
