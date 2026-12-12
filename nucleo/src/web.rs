@@ -10,6 +10,12 @@ use anyhow::{Context, Result, bail};
 const AGENTE: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 
+/// Le pagine mettono nei link lettere accentate e spazi così come sono (es. `Papà_non ti merita`);
+/// il server vuole i byte UTF-8 codificati (`Pap%C3%A0`), altrimenti risponde 400.
+fn codificato(url: &str) -> String {
+    url::Url::parse(url).map_or_else(|_| url.to_string(), String::from)
+}
+
 pub struct Web {
     agente: ureq::Agent,
     /// Cookie per i siti che li chiedono (e-hentai). Stanno nella configurazione, mai nel codice.
@@ -42,7 +48,7 @@ impl Web {
 
     pub fn html(&self, url: &str, referer: &str) -> Result<String> {
         let mut risposta = self
-            .con_intestazioni(self.agente.get(url), referer)
+            .con_intestazioni(self.agente.get(codificato(url)), referer)
             .call()
             .with_context(|| format!("richiesta a {url}"))?;
         risposta
@@ -57,7 +63,7 @@ impl Web {
 
     /// Vero se l'indirizzo risponde 200 (per cercare la pagina successiva).
     pub fn esiste(&self, url: &str) -> bool {
-        self.con_intestazioni(self.agente.head(url), "")
+        self.con_intestazioni(self.agente.head(codificato(url)), "")
             .config()
             .max_redirects(0)
             .http_status_as_error(false)
@@ -77,7 +83,7 @@ impl Web {
     ) -> Result<u64> {
         let mut risposta = self
             .con_intestazioni(
-                self.agente.get(url),
+                self.agente.get(codificato(url)),
                 if referer.is_empty() { url } else { referer },
             )
             .call()
@@ -114,5 +120,16 @@ impl Web {
         drop(file);
         std::fs::rename(&parte, dest)?;
         Ok(totale)
+    }
+}
+
+#[cfg(test)]
+mod test {
+    #[test]
+    fn lettere_accentate_codificate() {
+        assert_eq!(
+            super::codificato("https://images.hentai-archive.com/1/Papà_non%20ti (1).jpg"),
+            "https://images.hentai-archive.com/1/Pap%C3%A0_non%20ti%20(1).jpg"
+        );
     }
 }
