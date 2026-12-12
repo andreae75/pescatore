@@ -44,6 +44,19 @@ cargo run --release -p pescatore-winui
 
 In alto si incolla l'indirizzo (anche più di uno, separati da spazio o a capo), al centro c'è la coda: uno scarico alla volta, con avanzamento, annulla, riprova e «mostra in Esplora file». In basso, cartella e impostazioni.
 
+## Sul Mac
+
+Una finestra nativa (AppKit) con le stesse funzioni: indirizzo in alto, «Coda» e «Completati», cartella e
+impostazioni in fondo (anche in Pescatore ▸ Impostazioni…, ⌘,). Usa gli stessi file della versione Windows per
+coda e libreria e le parti comuni di [rustbox](https://github.com/andreae75/rustbox).
+
+```
+macos/crea-app.sh
+```
+
+compila e mette `Pescatore.app` in `~/Applications/Rustbox`, accanto a Retino, che apre i fumetti con «Leggi».
+Le impostazioni stanno in `~/Library/Application Support/pescatore/impostazioni.ini`.
+
 ## Prove
 
 ```
