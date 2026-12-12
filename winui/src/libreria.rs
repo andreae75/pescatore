@@ -1,0 +1,134 @@
+//! I fumetti già scaricati nella cartella di salvataggio, con la prima pagina come copertina.
+//! Pescatore li mette in `cartella\<sito>\<nome>\`: un file `.cbr` o le immagini sciolte.
+
+use std::collections::HashMap;
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::SystemTime;
+
+/// Quanti se ne mostrano, i più recenti.
+const QUANTI: usize = 60;
+/// Il doppio della griglia (170 px), per gli schermi ad alta densità.
+const ALTEZZA: u32 = 340;
+
+#[derive(Clone)]
+pub struct Fumetto {
+    pub titolo: String,
+    /// Il `.cbr`, o la cartella con le immagini.
+    pub percorso: PathBuf,
+    pub copertina: Option<Arc<[u8]>>,
+}
+
+fn e_immagine(nome: &str) -> bool {
+    let nome = nome.to_ascii_lowercase();
+    [".jpg", ".jpeg", ".png", ".webp", ".gif"]
+        .iter()
+        .any(|e| nome.ends_with(e))
+}
+
+fn prima_nel_cbr(cbr: &Path) -> Option<Vec<u8>> {
+    let mut zip = zip::ZipArchive::new(fs::File::open(cbr).ok()?).ok()?;
+    let nome = zip
+        .file_names()
+        .filter_map(Result::ok)
+        .filter(|n| e_immagine(n))
+        .min()?
+        .to_string();
+    let mut byte = Vec::new();
+    zip.by_name(&nome).ok()?.read_to_end(&mut byte).ok()?;
+    Some(byte)
+}
+
+fn immagini(cartella: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = fs::read_dir(cartella)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && e_immagine(&p.to_string_lossy()))
+        .collect();
+    v.sort();
+    v
+}
+
+/// La prima pagina, rimpicciolita e in JPEG; `None` se non c'è o non si legge.
+pub fn copertina(percorso: &Path) -> Option<Arc<[u8]>> {
+    static GIA_FATTE: OnceLock<Mutex<HashMap<PathBuf, Option<Arc<[u8]>>>>> = OnceLock::new();
+    let cache = GIA_FATTE.get_or_init(Default::default);
+    if let Some(c) = cache.lock().ok()?.get(percorso) {
+        return c.clone();
+    }
+    let fatta = (|| {
+        let byte = if percorso.is_dir() {
+            fs::read(immagini(percorso).first()?).ok()?
+        } else {
+            prima_nel_cbr(percorso)?
+        };
+        let piccola = image::load_from_memory(&byte)
+            .ok()?
+            .thumbnail(ALTEZZA, ALTEZZA)
+            .to_rgb8();
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 85)
+            .encode_image(&piccola)
+            .ok()?;
+        Some(Arc::<[u8]>::from(jpeg))
+    })();
+    cache
+        .lock()
+        .ok()?
+        .insert(percorso.to_path_buf(), fatta.clone());
+    fatta
+}
+
+/// I fumetti nella cartella, dal più recente; legge i file, quindi va fatto fuori dalla finestra.
+pub fn leggi(cartella: &Path) -> Vec<Fumetto> {
+    let sottocartelle = |p: &Path| -> Vec<PathBuf> {
+        fs::read_dir(p)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect()
+    };
+    let quando = |p: &Path| {
+        fs::metadata(p)
+            .and_then(|m| m.modified())
+            .unwrap_or(SystemTime::UNIX_EPOCH)
+    };
+    let mut trovati: Vec<(SystemTime, String, PathBuf)> = Vec::new();
+    for sito in sottocartelle(cartella) {
+        for nome in sottocartelle(&sito) {
+            let cbr = fs::read_dir(&nome)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("cbr")));
+            if let Some(cbr) = cbr {
+                let titolo = cbr.file_stem().unwrap_or_default().to_string_lossy().into();
+                trovati.push((quando(&cbr), titolo, cbr));
+            } else if !immagini(&nome).is_empty() {
+                let titolo = nome
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into();
+                trovati.push((quando(&nome), titolo, nome));
+            }
+        }
+    }
+    trovati.sort_by(|a, b| b.0.cmp(&a.0));
+    trovati
+        .into_iter()
+        .take(QUANTI)
+        .map(|(_, titolo, percorso)| Fumetto {
+            copertina: copertina(&percorso),
+            titolo,
+            percorso,
+        })
+        .collect()
+}

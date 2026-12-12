@@ -12,6 +12,8 @@ use pescatore_nucleo::{Esito, Evento, Impostazioni, Statistiche, scarica};
 pub enum Stato {
     InAttesa,
     InCorso,
+    /// Fermato a metà: riprendendo, i file già scaricati si saltano.
+    InPausa,
     Finito(PathBuf),
     /// Fatto quasi tutto: la cartella resta, rilanciando si riprende. Numero di immagini mancanti.
     ConErrori(PathBuf, usize),
@@ -35,7 +37,19 @@ pub struct Scarico {
     /// Il file di log di questo scarico.
     pub log: Option<PathBuf>,
     pub annulla: Arc<AtomicBool>,
+    /// La prima pagina rimpicciolita, quando lo scarico è finito.
+    pub copertina: Option<Arc<[u8]>>,
+    /// Che cosa fare quando lo scarico in corso si ferma per `annulla`.
+    dopo: Dopo,
     imp: Impostazioni,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Dopo {
+    Annulla,
+    Pausa,
+    /// In fondo alla coda, ad aspettare il suo turno.
+    Salta,
 }
 
 #[derive(Default)]
@@ -43,6 +57,8 @@ struct Dentro {
     elenco: Vec<Scarico>,
     prossimo: u64,
     lavora: bool,
+    /// «Pausa tutto»: non si parte con il prossimo finché non si riprende.
+    ferma: bool,
 }
 
 #[derive(Clone, Default)]
@@ -72,6 +88,8 @@ impl Coda {
                 statistiche: Statistiche::default(),
                 log: None,
                 annulla: Arc::new(AtomicBool::new(false)),
+                copertina: None,
+                dopo: Dopo::Annulla,
                 imp: imp.clone(),
             });
         }
@@ -79,8 +97,97 @@ impl Coda {
         Ok(())
     }
 
-    pub fn foto(&self) -> Vec<Scarico> {
-        self.dentro().elenco.clone()
+    pub fn foto(&self) -> (Vec<Scarico>, bool) {
+        let d = self.dentro();
+        (d.elenco.clone(), d.ferma)
+    }
+
+    /// Ferma quello in corso (o tiene fermo uno in attesa) senza perdere quello che ha scaricato.
+    pub fn pausa(&self, id: u64) {
+        let mut d = self.dentro();
+        if let Some(s) = d.elenco.iter_mut().find(|s| s.id == id) {
+            match s.stato {
+                Stato::InCorso => {
+                    s.dopo = Dopo::Pausa;
+                    s.annulla.store(true, Ordering::Relaxed);
+                }
+                Stato::InAttesa => s.stato = Stato::InPausa,
+                _ => {}
+            }
+        }
+    }
+
+    pub fn riprendi(&self, id: u64) {
+        {
+            let mut d = self.dentro();
+            let Some(s) = d.elenco.iter_mut().find(|s| s.id == id) else {
+                return;
+            };
+            if s.stato != Stato::InPausa {
+                return;
+            }
+            rimetti_in_attesa(s);
+        }
+        self.avvia();
+    }
+
+    /// Ferma quello in corso e non fa partire gli altri.
+    pub fn pausa_tutto(&self) {
+        let in_corso = {
+            let mut d = self.dentro();
+            d.ferma = true;
+            d.elenco
+                .iter()
+                .find(|s| s.stato == Stato::InCorso)
+                .map(|s| s.id)
+        };
+        if let Some(id) = in_corso {
+            self.pausa(id);
+        }
+    }
+
+    pub fn riprendi_tutto(&self) {
+        {
+            let mut d = self.dentro();
+            d.ferma = false;
+            d.elenco
+                .iter_mut()
+                .filter(|s| s.stato == Stato::InPausa)
+                .for_each(rimetti_in_attesa);
+        }
+        self.avvia();
+    }
+
+    /// Manda in fondo alla coda quello in corso e passa al prossimo (se ce n'è uno).
+    pub fn salta(&self) {
+        let mut d = self.dentro();
+        if !d.elenco.iter().any(|s| s.stato == Stato::InAttesa) {
+            return;
+        }
+        if let Some(s) = d.elenco.iter_mut().find(|s| s.stato == Stato::InCorso) {
+            s.dopo = Dopo::Salta;
+            s.annulla.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Scambia di posto uno che aspetta con il vicino che aspetta, sopra o sotto.
+    pub fn sposta(&self, id: u64, su: bool) {
+        let mut d = self.dentro();
+        let aspetta = |s: &Scarico| matches!(s.stato, Stato::InAttesa | Stato::InPausa);
+        let Some(i) = d.elenco.iter().position(|s| s.id == id && aspetta(s)) else {
+            return;
+        };
+        let vicino = if su {
+            d.elenco[..i].iter().rposition(aspetta)
+        } else {
+            d.elenco[i + 1..]
+                .iter()
+                .position(aspetta)
+                .map(|j| i + 1 + j)
+        };
+        if let Some(j) = vicino {
+            d.elenco.swap(i, j);
+        }
     }
 
     /// Ferma quello in corso, o toglie dall'attesa quello che non è ancora partito.
@@ -89,7 +196,7 @@ impl Coda {
         if let Some(s) = d.elenco.iter_mut().find(|s| s.id == id) {
             match s.stato {
                 Stato::InCorso => s.annulla.store(true, Ordering::Relaxed),
-                Stato::InAttesa => s.stato = Stato::Annullato,
+                Stato::InAttesa | Stato::InPausa => s.stato = Stato::Annullato,
                 _ => {}
             }
         }
@@ -102,14 +209,13 @@ impl Coda {
             let Some(s) = d.elenco.iter_mut().find(|s| s.id == id) else {
                 return;
             };
-            if matches!(s.stato, Stato::InAttesa | Stato::InCorso | Stato::Finito(_)) {
+            if matches!(
+                s.stato,
+                Stato::InAttesa | Stato::InCorso | Stato::InPausa | Stato::Finito(_)
+            ) {
                 return;
             }
-            s.annulla = Arc::new(AtomicBool::new(false));
-            s.fatte = 0;
-            s.statistiche = Statistiche::default();
-            s.messaggio.clear();
-            s.stato = Stato::InAttesa;
+            rimetti_in_attesa(s);
         }
         self.avvia();
     }
@@ -145,7 +251,13 @@ impl Coda {
         loop {
             let (id, url, imp, annulla) = {
                 let mut d = self.dentro();
-                let Some(s) = d.elenco.iter_mut().find(|s| s.stato == Stato::InAttesa) else {
+                let ferma = d.ferma;
+                let Some(s) = d
+                    .elenco
+                    .iter_mut()
+                    .find(|s| s.stato == Stato::InAttesa)
+                    .filter(|_| !ferma)
+                else {
                     d.lavora = false;
                     return;
                 };
@@ -184,14 +296,43 @@ impl Coda {
     }
 
     fn fine(&self, id: u64, esito: anyhow::Result<pescatore_nucleo::Risultato>) {
-        self.con(id, |s| {
-            s.messaggio.clear();
-            s.stato = match esito {
-                Ok(r) if r.fallite == 0 => Stato::Finito(r.destinazione),
-                Ok(r) => Stato::ConErrori(r.destinazione, r.fallite),
-                Err(e) if e.to_string() == "annullato" => Stato::Annullato,
-                Err(e) => Stato::Fallito(format!("{e:#}")),
-            };
-        });
+        // Fuori dal lucchetto: leggere il CBR e rimpicciolire la pagina vuole un po'.
+        let copertina = esito
+            .as_ref()
+            .ok()
+            .and_then(|r| crate::libreria::copertina(&r.destinazione));
+        let mut d = self.dentro();
+        let Some(i) = d.elenco.iter().position(|s| s.id == id) else {
+            return;
+        };
+        let s = &mut d.elenco[i];
+        s.messaggio.clear();
+        s.copertina = copertina;
+        let dopo = std::mem::replace(&mut s.dopo, Dopo::Annulla);
+        s.stato = match esito {
+            Ok(r) if r.fallite == 0 => Stato::Finito(r.destinazione),
+            Ok(r) => Stato::ConErrori(r.destinazione, r.fallite),
+            Err(e) if e.to_string() == "annullato" => match dopo {
+                Dopo::Annulla => Stato::Annullato,
+                Dopo::Pausa => Stato::InPausa,
+                Dopo::Salta => {
+                    rimetti_in_attesa(s);
+                    let saltato = d.elenco.remove(i);
+                    d.elenco.push(saltato);
+                    return;
+                }
+            },
+            Err(e) => Stato::Fallito(format!("{e:#}")),
+        };
     }
+}
+
+/// Di nuovo in attesa, con un interruttore nuovo: i file già scaricati si saltano.
+fn rimetti_in_attesa(s: &mut Scarico) {
+    s.annulla = Arc::new(AtomicBool::new(false));
+    s.dopo = Dopo::Annulla;
+    s.fatte = 0;
+    s.statistiche = Statistiche::default();
+    s.messaggio.clear();
+    s.stato = Stato::InAttesa;
 }

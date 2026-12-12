@@ -1,6 +1,7 @@
 //! La finestra: indirizzo in alto, coda degli scarichi al centro, cartella e impostazioni in fondo.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use pescatore_nucleo::sito::siti;
@@ -9,6 +10,7 @@ use windows_reactor::*;
 
 use crate::appunti::Appunti;
 use crate::coda::{Coda, Scarico, Stato};
+use crate::libreria::{self, Fumetto};
 use crate::{icona, primopiano};
 
 const FORMATI: [&str; 3] = ["Automatico", "Cartella", "File CBR"];
@@ -19,6 +21,16 @@ enum Messaggio {
     Indirizzo(String),
     Aggiungi,
     Annulla(u64),
+    Pausa(u64),
+    Riprendi(u64),
+    PausaTutto,
+    RiprendiTutto,
+    Salta,
+    Sposta(u64, bool),
+    Vista(Option<String>),
+    Libreria(Vec<Fumetto>),
+    ApriFumetto(usize),
+    ChiudiErrore,
     Riprova(u64),
     Rimuovi(u64),
     TogliCompletati,
@@ -40,6 +52,14 @@ enum Messaggio {
 struct Pescatore {
     coda: Coda,
     scarichi: Vec<Scarico>,
+    /// «Pausa tutto» attivo.
+    ferma: bool,
+    /// Si vede la griglia dei completati invece della coda.
+    completati: bool,
+    /// `None` finché la prima lettura non è finita.
+    libreria: Option<Vec<Fumetto>>,
+    /// Quanti scarichi finiti c'erano: quando cambia, si rilegge la libreria.
+    finiti: usize,
     impostazioni: Impostazioni,
     indirizzo: String,
     errore: Option<String>,
@@ -64,29 +84,65 @@ fn mostra_in_esplora(percorso: &Path) {
     let _ = comando.spawn();
 }
 
-fn riquadro(icona: Symbol, colore: Color) -> View {
-    Border::new()
-        .width(34.0)
-        .height(34.0)
-        .corner_radius(CornerRadius::uniform(8.0))
-        .background(colore)
-        .content(
-            SymbolIcon::new()
-                .symbol(icona)
-                .horizontal_alignment(HorizontalAlignment::Center)
-                .vertical_alignment(VerticalAlignment::Center),
-        )
+/// Una copertina: riempie il riquadro, tagliando i bordi se le proporzioni non tornano.
+fn immagine(byte: &Arc<[u8]>) -> View {
+    Image::new()
+        .source_data(EncodedImage::new(byte.clone()))
+        .stretch(Stretch::UniformToFill)
+        .into()
+}
+
+/// Quando non c'è niente da mostrare: un invito, non un elenco vuoto.
+fn vuoto(titolo: &str, spiegazione: &str) -> View {
+    StackPanel::new()
+        .spacing(6.0)
+        .horizontal_alignment(HorizontalAlignment::Center)
+        .margin(Thickness::new(0.0, 48.0, 0.0, 0.0))
+        .children((
+            TextBlock::new()
+                .text(titolo)
+                .font_size(20.0)
+                .font_weight(FontWeight::SEMI_BOLD)
+                .horizontal_alignment(HorizontalAlignment::Center),
+            TextBlock::new()
+                .text(spiegazione)
+                .opacity(0.7)
+                .text_wrapping(TextWrapping::Wrap)
+                .max_width(380.0)
+                .horizontal_alignment(HorizontalAlignment::Center),
+        ))
         .into()
 }
 
 impl Pescatore {
     fn pulsante(icona: Symbol, descrizione: &str, al_clic: Callback<()>) -> View {
+        Self::pulsante_con(SymbolIcon::new().symbol(icona), descrizione, al_clic)
+    }
+
+    fn pulsante_con(icona: impl Into<View>, descrizione: &str, al_clic: Callback<()>) -> View {
         Button::new()
             .style(ButtonStyle::Subtle)
             .on_click(al_clic)
             .automation_name(descrizione)
-            .content(SymbolIcon::new().symbol(icona))
+            .content(icona)
             .tooltip(descrizione)
+    }
+
+    /// Icona e scritta, per i comandi di tutta la coda.
+    fn comando(icona: Symbol, testo: &str, al_clic: Callback<()>) -> View {
+        Button::new()
+            .style(ButtonStyle::Subtle)
+            .on_click(al_clic)
+            .automation_name(testo)
+            .content(
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(6.0)
+                    .children((
+                        SymbolIcon::new().symbol(icona),
+                        TextBlock::new().text(testo),
+                    )),
+            )
     }
 
     fn aggiungi(&mut self) {
@@ -105,11 +161,18 @@ impl Pescatore {
         self.errore = (!errori.is_empty()).then(|| errori.join("\n"));
     }
 
-    fn riga(&self, s: &Scarico, vista: &mut ViewContext<Self>) -> View {
+    /// Rilegge in sottofondo i fumetti nella cartella di salvataggio.
+    fn carica_libreria(&self, contesto: &ComponentContext<Self>) {
+        let cartella = self.impostazioni.cartella.clone();
+        contesto.spawn_background(move |_| Messaggio::Libreria(libreria::leggi(&cartella)));
+    }
+
+    fn scheda(&self, s: &Scarico, vista: &mut ViewContext<Self>) -> View {
         let id = s.id;
         let (icona, colore) = match &s.stato {
             Stato::InAttesa => (Symbol::Clock, Color::argb(40, 128, 128, 128)),
             Stato::InCorso => (Symbol::Download, Color::argb(60, 0, 120, 212)),
+            Stato::InPausa => (Symbol::Pause, Color::argb(60, 202, 140, 0)),
             Stato::Finito(_) => (Symbol::Accept, Color::argb(60, 16, 124, 16)),
             Stato::ConErrori(..) | Stato::Fallito(_) => {
                 (Symbol::Important, Color::argb(60, 196, 43, 28))
@@ -123,6 +186,10 @@ impl Pescatore {
         };
         let dettaglio = match &s.stato {
             Stato::InAttesa => "in attesa".to_string(),
+            Stato::InPausa if s.totale > 0 => {
+                format!("in pausa · {} di {} pagine", s.fatte, s.totale)
+            }
+            Stato::InPausa => "in pausa".to_string(),
             Stato::InCorso if s.totale == 0 => {
                 if s.messaggio.is_empty() {
                     "leggo la pagina…".into()
@@ -133,11 +200,10 @@ impl Pescatore {
             Stato::InCorso if !s.messaggio.is_empty() => s.messaggio.clone(),
             Stato::InCorso => "scarico in corso".to_string(),
             Stato::Finito(p) => format!(
-                "{} immagini · {} in {} ({}) · {}",
+                "{} pagine · {} in {} · {}",
                 s.totale,
                 formatta_byte(s.statistiche.byte),
                 formatta_durata(s.statistiche.trascorsi),
-                formatta_velocita(s.statistiche.velocita_media()),
                 p.file_name().unwrap_or_default().to_string_lossy()
             ),
             Stato::ConErrori(_, n) => {
@@ -146,53 +212,47 @@ impl Pescatore {
             Stato::Annullato => "annullato".into(),
             Stato::Fallito(e) => e.clone(),
         };
-        let sotto = format!("{} · {dettaglio}", s.sito);
+        let male = matches!(s.stato, Stato::ConErrori(..) | Stato::Fallito(_));
+        let riga = |testo: String| {
+            TextBlock::new()
+                .text(testo)
+                .font_size(12.0)
+                .text_trimming(TextTrimming::CharacterEllipsis)
+                .max_lines(1)
+        };
 
         let mut centro: Vec<View> = vec![
             TextBlock::new()
                 .text(nome.clone())
+                .font_size(15.0)
                 .font_weight(FontWeight::SEMI_BOLD)
                 .text_trimming(TextTrimming::CharacterEllipsis)
                 .max_lines(1)
                 .into(),
-            TextBlock::new()
-                .text(sotto)
-                .font_size(12.0)
-                .text_trimming(TextTrimming::CharacterEllipsis)
-                .max_lines(1)
-                .into(),
+            if male {
+                riga(format!("{} · {dettaglio}", s.sito))
+                    .foreground(ThemeBrush::SystemCritical)
+                    .into()
+            } else {
+                riga(format!("{} · {dettaglio}", s.sito))
+                    .opacity(0.75)
+                    .into()
+            },
         ];
         if s.stato == Stato::InCorso && s.statistiche.totale > 0 {
             let st = &s.statistiche;
-            let totale = st
-                .byte_stimati
-                .map_or(String::new(), |t| format!(" di ~{}", formatta_byte(t)));
             let manca = st.mancanti.map_or("…".to_string(), formatta_durata);
-            let gia = if st.saltate > 0 {
-                format!(" ({} già presenti)", st.saltate)
-            } else {
-                String::new()
-            };
-            // Come nella finestra di Internet Download Manager: scaricato, velocità, tempo, ripresa.
-            let riga = |testo: String| -> View {
-                TextBlock::new()
-                    .text(testo)
-                    .font_size(12.0)
-                    .text_trimming(TextTrimming::CharacterEllipsis)
-                    .max_lines(1)
-                    .into()
-            };
-            centro.push(riga(format!(
-                "{} di {} immagini ({:.0}%) · {}{totale}",
-                st.fatte(),
-                st.totale,
-                st.percentuale(),
-                formatta_byte(st.byte)
-            )));
-            centro.push(riga(format!(
-                "{} · mancano {manca} · ripresa: sì{gia}",
-                formatta_velocita(st.velocita)
-            )));
+            centro.push(
+                riga(format!(
+                    "{} di {} pagine · {} · {} · mancano {manca}",
+                    st.fatte(),
+                    st.totale,
+                    formatta_byte(st.byte),
+                    formatta_velocita(st.velocita)
+                ))
+                .opacity(0.75)
+                .into(),
+            );
         }
         if s.stato == Stato::InCorso {
             centro.push(
@@ -201,81 +261,177 @@ impl Pescatore {
                     .maximum(s.totale.max(1) as f64)
                     .value(s.fatte as f64)
                     .is_indeterminate(s.totale == 0)
+                    .margin(Thickness::new(0.0, 6.0, 0.0, 0.0))
                     .into(),
             );
         }
 
+        let cb = |m: Messaggio| vista.message(m);
+        let togli = || {
+            Self::pulsante(
+                Symbol::Clear,
+                "Togli dall'elenco",
+                cb(Messaggio::Rimuovi(id)),
+            )
+        };
         let mut azioni: Vec<View> = match &s.stato {
-            Stato::InAttesa | Stato::InCorso => vec![Self::pulsante(
-                Symbol::Cancel,
-                "Annulla",
-                vista.callback(move |()| Messaggio::Annulla(id)),
-            )],
+            Stato::InCorso => vec![
+                Self::pulsante(Symbol::Pause, "Pausa", cb(Messaggio::Pausa(id))),
+                Self::pulsante(Symbol::Cancel, "Annulla", cb(Messaggio::Annulla(id))),
+            ],
+            Stato::InAttesa | Stato::InPausa => vec![
+                Self::pulsante_con(
+                    FontIcon::new().glyph("\u{E70E}"),
+                    "Sposta su",
+                    cb(Messaggio::Sposta(id, true)),
+                ),
+                Self::pulsante_con(
+                    FontIcon::new().glyph("\u{E70D}"),
+                    "Sposta giù",
+                    cb(Messaggio::Sposta(id, false)),
+                ),
+                if s.stato == Stato::InPausa {
+                    Self::pulsante(Symbol::Play, "Riprendi", cb(Messaggio::Riprendi(id)))
+                } else {
+                    Self::pulsante(Symbol::Pause, "Pausa", cb(Messaggio::Pausa(id)))
+                },
+                Self::pulsante(Symbol::Cancel, "Annulla", cb(Messaggio::Annulla(id))),
+            ],
             Stato::Finito(_) => vec![
                 Self::pulsante(
                     Symbol::Folder,
                     "Mostra in Esplora file",
-                    vista.callback(move |()| Messaggio::Apri(id)),
+                    cb(Messaggio::Apri(id)),
                 ),
-                Self::pulsante(
-                    Symbol::Clear,
-                    "Togli dall'elenco",
-                    vista.callback(move |()| Messaggio::Rimuovi(id)),
-                ),
+                togli(),
             ],
             _ => vec![
-                Self::pulsante(
-                    Symbol::Refresh,
-                    "Riprova",
-                    vista.callback(move |()| Messaggio::Riprova(id)),
-                ),
-                Self::pulsante(
-                    Symbol::Clear,
-                    "Togli dall'elenco",
-                    vista.callback(move |()| Messaggio::Rimuovi(id)),
-                ),
+                Self::pulsante(Symbol::Refresh, "Riprova", cb(Messaggio::Riprova(id))),
+                togli(),
             ],
         };
         // Il log dettagliato di questo scarico, appena c'è.
-        if s.log.is_some() && s.stato != Stato::InAttesa {
+        if s.log.is_some() && !matches!(s.stato, Stato::InAttesa | Stato::InCorso) {
             azioni.insert(
                 0,
-                Self::pulsante(
-                    Symbol::Document,
-                    "Apri il log",
-                    vista.callback(move |()| Messaggio::ApriLog(id)),
-                ),
+                Self::pulsante(Symbol::Document, "Apri il log", cb(Messaggio::ApriLog(id))),
             );
         }
 
-        Grid::new()
-            .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
-            .column_spacing(10.0)
-            .margin(Thickness::new(0.0, 6.0, 0.0, 6.0))
-            .children((
-                riquadro(icona, colore),
-                StackPanel::new()
-                    .spacing(2.0)
-                    .grid_column(1)
-                    .keyed_children(
-                        centro
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, v)| (i as u64, v))
-                            .collect::<Vec<_>>(),
-                    ),
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .grid_column(2)
-                    .keyed_children(
-                        azioni
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, v)| (i as u64, v))
-                            .collect::<Vec<_>>(),
-                    ),
-            ))
+        let copertina: View = match &s.copertina {
+            Some(byte) => immagine(byte),
+            None => Border::new()
+                .background(colore)
+                .content(
+                    SymbolIcon::new()
+                        .symbol(icona)
+                        .horizontal_alignment(HorizontalAlignment::Center)
+                        .vertical_alignment(VerticalAlignment::Center),
+                )
+                .into(),
+        };
+
+        Border::new()
+            .background(ThemeBrush::CardBackground)
+            .border_brush(ThemeBrush::CardStroke)
+            .border_thickness(Thickness::uniform(1.0))
+            .corner_radius(CornerRadius::uniform(8.0))
+            .padding(Thickness::uniform(10.0))
+            .content(
+                Grid::new()
+                    .columns([GridLength::Auto, GridLength::STAR, GridLength::Auto])
+                    .column_spacing(12.0)
+                    .children((
+                        Border::new()
+                            .width(48.0)
+                            .height(64.0)
+                            .corner_radius(CornerRadius::uniform(4.0))
+                            .content(copertina),
+                        StackPanel::new()
+                            .spacing(2.0)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .grid_column(1)
+                            .keyed_children(
+                                centro
+                                    .into_iter()
+                                    .enumerate()
+                                    .map(|(i, v)| (i as u64, v))
+                                    .collect::<Vec<_>>(),
+                            ),
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .grid_column(2)
+                            .keyed_children(
+                                azioni
+                                    .into_iter()
+                                    .enumerate()
+                                    .map(|(i, v)| (i as u64, v))
+                                    .collect::<Vec<_>>(),
+                            ),
+                    )),
+            )
             .into()
+    }
+
+    /// La griglia delle copertine dei fumetti già scaricati.
+    fn griglia(&self, vista: &mut ViewContext<Self>) -> View {
+        let Some(libreria) = &self.libreria else {
+            return ProgressRing::new()
+                .is_active(true)
+                .margin(Thickness::new(0.0, 48.0, 0.0, 0.0))
+                .into();
+        };
+        if libreria.is_empty() {
+            return vuoto(
+                "Ancora nessun fumetto",
+                "Quelli scaricati nella cartella di salvataggio compaiono qui.",
+            );
+        }
+        let celle: Vec<(u64, View)> = libreria
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                let copertina: View = match &f.copertina {
+                    Some(byte) => immagine(byte),
+                    None => Border::new()
+                        .background(Color::argb(40, 128, 128, 128))
+                        .content(
+                            SymbolIcon::new()
+                                .symbol(Symbol::Pictures)
+                                .horizontal_alignment(HorizontalAlignment::Center)
+                                .vertical_alignment(VerticalAlignment::Center),
+                        )
+                        .into(),
+                };
+                let cella: View = Button::new()
+                    .style(ButtonStyle::Subtle)
+                    .on_click(vista.message(Messaggio::ApriFumetto(i)))
+                    .content(
+                        StackPanel::new().spacing(6.0).children((
+                            Border::new()
+                                .width(124.0)
+                                .height(172.0)
+                                .corner_radius(CornerRadius::uniform(6.0))
+                                .content(copertina),
+                            TextBlock::new()
+                                .text(f.titolo.clone())
+                                .font_size(12.0)
+                                .width(124.0)
+                                .text_wrapping(TextWrapping::Wrap)
+                                .text_trimming(TextTrimming::CharacterEllipsis)
+                                .max_lines(2),
+                        )),
+                    )
+                    .tooltip(f.percorso.display().to_string());
+                (i as u64, cella)
+            })
+            .collect();
+        VariableSizedWrapGrid::new()
+            .orientation(Orientation::Horizontal)
+            .item_width(144.0)
+            .item_height(232.0)
+            .keyed_children(celle)
     }
 
     /// L'elenco dei siti che sappiamo leggere, ognuno con il suo collegamento.
@@ -389,6 +545,10 @@ impl Component for Pescatore {
         Pescatore {
             coda: Coda::default(),
             scarichi: Vec::new(),
+            ferma: false,
+            completati: false,
+            libreria: None,
+            finiti: 0,
             impostazioni: Impostazioni::carica(),
             indirizzo: String::new(),
             errore: None,
@@ -414,20 +574,51 @@ impl Component for Pescatore {
                     self.indirizzo = indirizzi;
                     self.errore = None;
                 }
-                self.scarichi = self.coda.foto();
+                (self.scarichi, self.ferma) = self.coda.foto();
+                let finiti = self
+                    .scarichi
+                    .iter()
+                    .filter(|s| matches!(s.stato, Stato::Finito(_)))
+                    .count();
+                if finiti > self.finiti && self.completati {
+                    self.carica_libreria(contesto);
+                }
+                self.finiti = finiti;
                 Self::tick(contesto);
             }
             Messaggio::Indirizzo(t) => self.indirizzo = t,
             Messaggio::Aggiungi => {
                 self.aggiungi();
-                self.scarichi = self.coda.foto();
+                (self.scarichi, self.ferma) = self.coda.foto();
             }
             Messaggio::Annulla(id) => self.coda.annulla(id),
+            Messaggio::Pausa(id) => self.coda.pausa(id),
+            Messaggio::Riprendi(id) => self.coda.riprendi(id),
+            Messaggio::PausaTutto => self.coda.pausa_tutto(),
+            Messaggio::RiprendiTutto => self.coda.riprendi_tutto(),
+            Messaggio::Salta => self.coda.salta(),
+            Messaggio::Sposta(id, su) => {
+                self.coda.sposta(id, su);
+                (self.scarichi, self.ferma) = self.coda.foto();
+            }
+            Messaggio::Vista(testo) => {
+                self.completati = testo.is_some_and(|t| t.starts_with("Completati"));
+                if self.completati {
+                    self.carica_libreria(contesto);
+                }
+            }
+            Messaggio::Libreria(l) => self.libreria = Some(l),
+            Messaggio::ApriFumetto(i) => {
+                if let Some(f) = self.libreria.iter().flatten().nth(i) {
+                    mostra_in_esplora(&f.percorso);
+                }
+            }
+            Messaggio::ChiudiErrore => self.errore = None,
             Messaggio::Riprova(id) => self.coda.riprova(id),
             Messaggio::Rimuovi(id) => self.coda.rimuovi(id),
             Messaggio::TogliCompletati => {
                 self.coda.togli_completati();
-                self.scarichi = self.coda.foto();
+                (self.scarichi, self.ferma) = self.coda.foto();
             }
             Messaggio::ApriLog(id) => {
                 if let Some(p) = self
@@ -498,8 +689,20 @@ impl Component for Pescatore {
     }
 
     fn view(&self, _: &(), vista: &mut ViewContext<Self>) -> View {
-        vista.window_title("Pescatore");
-        vista.window_visuals(WindowVisuals::new().client_size(600.0, 560.0));
+        let percento = self
+            .scarichi
+            .iter()
+            .find(|s| s.stato == Stato::InCorso && s.totale > 0)
+            .map(|s| s.fatte * 100 / s.totale);
+        vista.window_title(match percento {
+            Some(p) => format!("Pescatore · {p}%"),
+            None => "Pescatore".into(),
+        });
+        vista.window_visuals(
+            WindowVisuals::new()
+                .client_size(660.0, 640.0)
+                .backdrop(WindowBackdrop::Mica),
+        );
 
         let in_alto = Grid::new()
             .grid_row(0)
@@ -510,71 +713,161 @@ impl Component for Pescatore {
                     .text(self.indirizzo.clone())
                     .placeholder_text("Incolla l'indirizzo di una galleria o di un thread")
                     .on_text_changed(vista.callback(Messaggio::Indirizzo))
+                    .vertical_alignment(VerticalAlignment::Center)
                     .grid_column(0),
                 Button::new()
                     .style(ButtonStyle::Accent)
                     .grid_column(1)
                     .on_click(vista.message(Messaggio::Aggiungi))
-                    .content("Aggiungi"),
+                    .automation_name("Pesca")
+                    .content(
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .spacing(6.0)
+                            .children((
+                                SymbolIcon::new().symbol(Symbol::Download),
+                                TextBlock::new().text("Pesca"),
+                            )),
+                    ),
             ));
 
         let errore: View = match &self.errore {
-            Some(e) => TextBlock::new()
-                .text(e.clone())
-                .font_size(12.0)
-                .foreground(ThemeBrush::SystemCritical)
-                .text_wrapping(TextWrapping::Wrap)
+            Some(e) => InfoBar::new()
+                .severity(InfoBarSeverity::Error)
+                .title("Indirizzo non riconosciuto")
+                .message(e.clone())
+                .is_open(true)
+                .is_closable(true)
+                .on_closed(vista.callback(|_| Messaggio::ChiudiErrore))
                 .into(),
             None => View::empty(),
         };
 
-        let elenco: View = if self.scarichi.is_empty() {
-            TextBlock::new()
-                .text("Nessuno scarico. Incolla un indirizzo qui sopra.")
-                .foreground(ThemeBrush::PrimaryText)
-                .opacity(0.6)
-                .margin(Thickness::new(0.0, 24.0, 0.0, 0.0))
-                .into()
+        let conta = |f: fn(&Stato) -> bool| self.scarichi.iter().filter(|s| f(&s.stato)).count();
+        let in_attesa = conta(|s| *s == Stato::InAttesa);
+        let in_corso = conta(|s| *s == Stato::InCorso);
+        let in_pausa = conta(|s| *s == Stato::InPausa);
+        let completati = conta(|s| matches!(s, Stato::Finito(_)));
+
+        // I comandi di tutta la coda, solo quando servono.
+        let mut comandi: Vec<View> = Vec::new();
+        if !self.completati {
+            if self.ferma || (in_pausa > 0 && in_corso == 0) {
+                comandi.push(Self::comando(
+                    Symbol::Play,
+                    "Riprendi tutto",
+                    vista.message(Messaggio::RiprendiTutto),
+                ));
+            } else if in_corso + in_attesa > 0 {
+                comandi.push(Self::comando(
+                    Symbol::Pause,
+                    "Pausa tutto",
+                    vista.message(Messaggio::PausaTutto),
+                ));
+            }
+            if in_corso > 0 && in_attesa > 0 {
+                comandi.push(Self::comando(
+                    Symbol::Next,
+                    "Salta",
+                    vista.message(Messaggio::Salta),
+                ));
+            }
+            if completati > 0 {
+                comandi.push(Self::comando(
+                    Symbol::Clear,
+                    &format!("Togli completati ({completati})"),
+                    vista.message(Messaggio::TogliCompletati),
+                ));
+            }
+        }
+
+        let attivi = in_attesa + in_corso + in_pausa;
+        let schede = Grid::new()
+            .grid_row(2)
+            .columns([GridLength::Auto, GridLength::STAR])
+            .children((
+                SelectorBar::new()
+                    .on_selected_text_changed(vista.callback(Messaggio::Vista))
+                    .collection_slot(
+                        SelectorBarSlot::Items,
+                        [
+                            (
+                                0u64,
+                                View::from(
+                                    SelectorBarItem::new()
+                                        .text(if attivi > 0 {
+                                            format!("Coda ({attivi})")
+                                        } else {
+                                            "Coda".to_string()
+                                        })
+                                        .is_selected(!self.completati),
+                                ),
+                            ),
+                            (
+                                1u64,
+                                View::from(
+                                    SelectorBarItem::new()
+                                        .text("Completati")
+                                        .is_selected(self.completati),
+                                ),
+                            ),
+                        ],
+                    ),
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .horizontal_alignment(HorizontalAlignment::Right)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .grid_column(1)
+                    .keyed_children(
+                        comandi
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, v)| (i as u64, v))
+                            .collect::<Vec<_>>(),
+                    ),
+            ));
+
+        let contenuto: View = if self.completati {
+            self.griglia(vista)
+        } else if self.scarichi.is_empty() {
+            vuoto(
+                "Nessuno scarico",
+                "Copia l'indirizzo di una galleria: Pescatore lo mette qui sopra da solo.",
+            )
         } else {
             StackPanel::new()
+                .spacing(8.0)
                 .keyed_children(
                     self.scarichi
                         .iter()
-                        .map(|s| (s.id, self.riga(s, vista)))
+                        .map(|s| (s.id, self.scheda(s, vista)))
                         .collect::<Vec<_>>(),
                 )
                 .into()
         };
 
-        // C'è solo quando c'è qualcosa da togliere.
-        let completati = self
-            .scarichi
-            .iter()
-            .filter(|s| matches!(s.stato, Stato::Finito(_)))
-            .count();
-        let togli: View = if completati > 0 {
-            Button::new()
-                .on_click(vista.message(Messaggio::TogliCompletati))
-                .margin(Thickness::new(0.0, 0.0, 8.0, 0.0))
-                .content(format!("Togli completati ({completati})"))
-        } else {
-            StackPanel::new().into()
-        };
-
         let in_basso = Grid::new()
-            .grid_row(3)
+            .grid_row(4)
             .columns([GridLength::STAR, GridLength::Auto])
             .children((
                 HyperlinkButton::new()
                     .on_click(vista.message(Messaggio::ApriCartella))
                     .vertical_alignment(VerticalAlignment::Center)
                     .grid_column(0)
-                    .content(self.impostazioni.cartella.display().to_string()),
+                    .content(
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .spacing(6.0)
+                            .children((
+                                SymbolIcon::new().symbol(Symbol::Folder),
+                                TextBlock::new()
+                                    .text(self.impostazioni.cartella.display().to_string()),
+                            )),
+                    ),
                 StackPanel::new()
                     .orientation(Orientation::Horizontal)
                     .grid_column(1)
                     .children((
-                        togli,
                         Self::pulsante(
                             Symbol::World,
                             "Siti supportati",
@@ -588,22 +881,24 @@ impl Component for Pescatore {
                     )),
             ));
 
+        // Niente sfondo: dietro c'è il Mica della finestra.
         Border::new()
-            .background(ThemeBrush::SolidBackground)
-            .padding(Thickness::uniform(14.0))
+            .padding(Thickness::new(16.0, 14.0, 16.0, 10.0))
             .content(
                 Grid::new()
                     .rows([
                         GridLength::Auto,
                         GridLength::Auto,
+                        GridLength::Auto,
                         GridLength::STAR,
                         GridLength::Auto,
                     ])
-                    .row_spacing(8.0)
+                    .row_spacing(10.0)
                     .children((
                         in_alto,
                         StackPanel::new().grid_row(1).children((errore,)),
-                        ScrollViewer::new().grid_row(2).content(elenco),
+                        schede,
+                        ScrollViewer::new().grid_row(3).content(contenuto),
                         in_basso,
                         self.impostazioni_dialogo(vista),
                         self.siti_dialogo(vista),

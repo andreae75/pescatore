@@ -13,6 +13,8 @@ mod finestra;
 #[cfg(windows)]
 mod icona;
 #[cfg(windows)]
+mod libreria;
+#[cfg(windows)]
 mod primopiano;
 
 #[cfg(windows)]
