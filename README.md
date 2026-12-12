@@ -14,6 +14,7 @@ Nasce dalla raccolta di script Python `my-scripts`, che sostituisce.
 | [hentaifox](https://hentaifox.com/) | una galleria | un file `.cbr` |
 | [freexcafe](https://www.freexcafe.com/) | una galleria | una cartella |
 | [hentai-ita.io](https://hentai-ita.io/) | un capitolo (le immagini sono tutte nella pagina) | un file `.cbr` |
+| [hentai-archive](https://www.hentai-archive.com/) | un fumetto (le pagine sono tutte nella pagina) | un file `.cbr` |
 
 Nella finestra, il pulsante col mondo in basso apre l'elenco con i collegamenti e un indirizzo di esempio per ogni sito.
 

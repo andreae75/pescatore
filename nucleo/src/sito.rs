@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 
-use crate::siti::{ehentai, freexcafe, hentaifox, hentaiita, quattrochan};
+use crate::siti::{ehentai, freexcafe, hentaiarchive, hentaifox, hentaiita, quattrochan};
 use crate::web::Web;
 
 /// Dove si trova l'immagine.
@@ -83,12 +83,13 @@ pub trait Sito: Sync {
     }
 }
 
-static SITI: [&dyn Sito; 5] = [
+static SITI: [&dyn Sito; 6] = [
     &quattrochan::QuattroChan,
     &ehentai::EHentai,
     &hentaifox::HentaiFox,
     &freexcafe::FreexCafe,
     &hentaiita::HentaiIta,
+    &hentaiarchive::HentaiArchive,
 ];
 
 pub fn siti() -> &'static [&'static dyn Sito] {
@@ -159,7 +160,7 @@ mod test {
 
     #[test]
     fn ogni_sito_ha_le_sue_informazioni() {
-        assert_eq!(siti().len(), 5);
+        assert_eq!(siti().len(), 6);
         for s in siti() {
             assert!(s.indirizzo().starts_with("https://"), "{}", s.nome());
             assert!(!s.cosa_scarica().is_empty(), "{}", s.nome());
