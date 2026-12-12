@@ -30,6 +30,7 @@ enum Messaggio {
     Vista(Option<String>),
     Libreria(Vec<Fumetto>),
     ApriFumetto(usize),
+    Leggi(u64),
     ChiudiErrore,
     Riprova(u64),
     Rimuovi(u64),
@@ -70,6 +71,29 @@ struct Pescatore {
 }
 
 /// Apre Esplora file sulla cartella, o sul file `.cbr` selezionato.
+/// Apre il fumetto in Retino, il visualizzatore che sta accanto a Pescatore
+/// (`…\Retino\Retino.exe` vicino a `…\Pescatore\`, o nella stessa cartella);
+/// senza Retino lo mostra in Esplora file.
+fn leggi(percorso: &Path) {
+    let qui = std::env::current_exe().ok();
+    let cartella = qui.as_deref().and_then(Path::parent);
+    let retino = [
+        cartella
+            .and_then(Path::parent)
+            .map(|c| c.join("Retino").join("Retino.exe")),
+        cartella.map(|c| c.join("Retino.exe")),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|p| p.is_file());
+    match retino {
+        Some(r) => {
+            let _ = std::process::Command::new(r).arg(percorso).spawn();
+        }
+        None => mostra_in_esplora(percorso),
+    }
+}
+
 fn mostra_in_esplora(percorso: &Path) {
     use std::os::windows::process::CommandExt;
     let mut comando = std::process::Command::new("explorer");
@@ -298,6 +322,7 @@ impl Pescatore {
                 Self::pulsante(Symbol::Cancel, "Annulla", cb(Messaggio::Annulla(id))),
             ],
             Stato::Finito(_) => vec![
+                Self::pulsante(Symbol::View, "Leggi", cb(Messaggio::Leggi(id))),
                 Self::pulsante(
                     Symbol::Folder,
                     "Mostra in Esplora file",
@@ -407,6 +432,7 @@ impl Pescatore {
                 let cella: View = Button::new()
                     .style(ButtonStyle::Subtle)
                     .on_click(vista.message(Messaggio::ApriFumetto(i)))
+                    .automation_name(f.titolo.as_str())
                     .content(
                         StackPanel::new().spacing(6.0).children((
                             Border::new()
@@ -610,7 +636,7 @@ impl Component for Pescatore {
             Messaggio::Libreria(l) => self.libreria = Some(l),
             Messaggio::ApriFumetto(i) => {
                 if let Some(f) = self.libreria.iter().flatten().nth(i) {
-                    mostra_in_esplora(&f.percorso);
+                    leggi(&f.percorso);
                 }
             }
             Messaggio::ChiudiErrore => self.errore = None,
@@ -629,6 +655,13 @@ impl Component for Pescatore {
                 {
                     // Si apre col programma dei file di testo (il Blocco note, di solito).
                     let _ = std::process::Command::new("explorer").arg(p).spawn();
+                }
+            }
+            Messaggio::Leggi(id) => {
+                if let Some(Stato::Finito(p)) =
+                    self.scarichi.iter().find(|s| s.id == id).map(|s| &s.stato)
+                {
+                    leggi(p);
                 }
             }
             Messaggio::Apri(id) => {
