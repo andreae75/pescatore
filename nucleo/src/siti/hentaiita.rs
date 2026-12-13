@@ -250,7 +250,7 @@ mod test {
         );
     }
 
-    /// Con la pagina vera salvata da Andrea (cartella `prove/`, non su GitHub): se non c'è, non si prova.
+    /// Con la pagina vera salvata a mano (cartella `prove/`, non su GitHub): se non c'è, non si prova.
     #[test]
     fn pagina_salvata() {
         let cartella = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../prove");
