@@ -1,7 +1,7 @@
 # Pescatore
 
 Scarica gallerie di immagini da alcuni siti, in Rust. Come Rustabile: una parte comune
-(`nucleo/`) e due finestre: WinUI 3 per Windows (`winui/`) e GTK4 per Linux (da fare).
+(`nucleo/`) e una finestra per sistema: WinUI 3 per Windows (`winui/`) e GTK4 per Linux (`gtk/`).
 
 Fa parte di **Rustbox**, una raccolta di programmini in Rust: [Pescatore](https://github.com/andreae75/pescatore) (scarica gallerie), [Retino](https://github.com/andreae75/retino) (legge i fumetti), [Ferry](https://github.com/andreae75/ferry) (copia e sposta file) e [Rustabile](https://github.com/andreae75/rustabile) (musica).
 
@@ -45,6 +45,13 @@ cookie_ehentai=ipb_member_id=…; ipb_pass_hash=…; sk=…
 ```
 
 I cookie stanno solo in questo file tuo, mai nel codice.
+
+## Su Linux
+
+`./installa.sh` compila `pescatore` con GTK4 e lo mette in `~/.local/bin`, col lanciatore e l'icona.
+La coda e la libreria sono quelle di Windows; manca solo la barra di sistema (GNOME non ce l'ha):
+chiudendo la finestra con scarichi in corso Pescatore chiede conferma. Se si copia l'indirizzo di
+un sito supportato, finisce da solo nella barra in alto.
 
 ## Provarla su Windows
 

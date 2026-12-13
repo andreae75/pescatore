@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Pescatore
+Comment=Downloads image galleries
+Comment[it]=Scarica gallerie di immagini
+Exec=pescatore
+Icon=io.github.andreae75.Pescatore
+Terminal=false
+Categories=Network;FileTransfer;GTK;
+StartupWMClass=io.github.andreae75.Pescatore
