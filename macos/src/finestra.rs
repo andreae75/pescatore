@@ -19,7 +19,6 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{MainThreadMarker, NSArray, NSData, NSEdgeInsets, NSNotification, NSPoint, NSRect, NSSize};
 use pescatore_nucleo::{Impostazioni, formatta_byte, formatta_durata, formatta_velocita};
-use rustbox::Lingua;
 use rustbox::mac::{self as rb, Barra, Riquadro, Voce, ns};
 
 use crate::appunti::Appunti;
@@ -917,7 +916,7 @@ pub fn avvia() {
     let mtm = rb::principale();
     let p = Pescatore::new(mtm);
     rb::avvia(mtm, ProtocolObject::from_ref(&*p), |app| {
-        Barra::nuova(mtm, "Pescatore", Lingua::It, Some(sel!(impostazioni:)))
+        Barra::nuova(mtm, "Pescatore", rb::lingua_del_mac("PESCATORE_LINGUA"), Some(sel!(impostazioni:)))
             .archivio(vec![
                 Voce::new("Pesca", sel!(pesca:), ""),
                 Voce::new("Apri la cartella di salvataggio", sel!(apriCartella:), "o")
