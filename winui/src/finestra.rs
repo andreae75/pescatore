@@ -9,8 +9,10 @@ use pescatore_nucleo::{Formato, Impostazioni, formatta_byte, formatta_durata, fo
 use windows_reactor::*;
 
 use crate::appunti::Appunti;
+use crate::avviso::{self, Avviso};
 use crate::coda::{Coda, Scarico, Stato};
 use crate::libreria::{self, Fumetto};
+use crate::vassoio::{self, Richiesta, Vassoio};
 use crate::{icona, primopiano};
 
 const FORMATI: [&str; 3] = ["Automatico", "Cartella", "File CBR"];
@@ -68,6 +70,8 @@ struct Pescatore {
     siti_aperti: bool,
     finestra_pronta: bool,
     appunti: Appunti,
+    /// L'icona nella barra di sistema, creata con la finestra.
+    vassoio: Option<Vassoio>,
 }
 
 /// Apre Esplora file sulla cartella, o sul file `.cbr` selezionato.
@@ -574,6 +578,7 @@ impl Component for Pescatore {
             siti_aperti: false,
             finestra_pronta: false,
             appunti: Appunti::nuovi(),
+            vassoio: None,
         }
     }
 
@@ -584,13 +589,28 @@ impl Component for Pescatore {
                 if !self.finestra_pronta {
                     self.finestra_pronta = true;
                     icona::applica();
+                    self.vassoio = Vassoio::crea();
                     if self.impostazioni.in_primo_piano {
                         primopiano::imposta(true);
                     }
                 }
+                // Nella barra di sistema si avvisa; con la finestra aperta basta la barra.
+                let nascosta = self.vassoio.is_some() && vassoio::nascondi_se_ridotta();
                 if let Some(indirizzi) = self.appunti.novita() {
+                    if nascosta {
+                        avviso::mostra(indirizzi.clone());
+                    }
                     self.indirizzo = indirizzi;
                     self.errore = None;
+                }
+                if let Some(indirizzi) = avviso::da_pescare() {
+                    self.indirizzo = indirizzi;
+                    self.aggiungi();
+                }
+                match self.vassoio.as_ref().and_then(Vassoio::richiesta) {
+                    Some(Richiesta::Apri) => vassoio::mostra(),
+                    Some(Richiesta::Esci) => std::process::exit(0),
+                    None => {}
                 }
                 (self.scarichi, self.ferma) = self.coda.foto();
                 let finiti = self
@@ -943,7 +963,12 @@ impl Pescatore {
 }
 
 pub fn avvia() {
-    if let Err(e) = App::run_component::<Pescatore>(()) {
+    // Due finestre: Pescatore e l'avviso, nascosto finché non serve.
+    let finestre = [
+        View::component::<Pescatore>(()),
+        View::component::<Avviso>(()),
+    ];
+    if let Err(e) = App::run_windows(finestre) {
         eprintln!("Impossibile aprire la finestra: {e}");
     }
 }

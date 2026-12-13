@@ -23,6 +23,16 @@ Nella finestra, il pulsante col mondo in basso apre l'elenco con i collegamenti 
 Un file già scaricato si salta: se uno scarico si interrompe, rilanciandolo riparte da dov'era.
 Se qualche immagine fallisce il `.cbr` non si crea e la cartella resta.
 
+## Nella barra di sistema
+
+Ridotto a icona, Pescatore sparisce dalla barra delle applicazioni e resta come icona nella barra
+di sistema, accanto all'orologio, continuando a scaricare. Un clic sull'icona lo riapre; il menu
+ha «Apri Pescatore» ed «Esci».
+
+Intanto guarda gli appunti: se si copia l'indirizzo di un sito supportato compare in basso a
+destra un avviso color ruggine, «Un sito da pescare», con «Pesca» (lo mette in coda) e
+«Lascia stare». Da solo se ne va dopo 20 secondi; l'indirizzo resta comunque nella barra.
+
 ## Impostazioni
 
 `impostazioni.ini` in `~/.config/pescatore/` (Linux) o `%APPDATA%\pescatore\` (Windows):

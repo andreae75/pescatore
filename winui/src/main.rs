@@ -7,6 +7,8 @@
 #[cfg(windows)]
 mod appunti;
 #[cfg(windows)]
+mod avviso;
+#[cfg(windows)]
 mod coda;
 #[cfg(windows)]
 mod finestra;
@@ -16,6 +18,8 @@ mod icona;
 mod libreria;
 #[cfg(windows)]
 mod primopiano;
+#[cfg(windows)]
+mod vassoio;
 
 #[cfg(windows)]
 fn main() {
