@@ -560,10 +560,9 @@ impl Pescatore {
                 .text_trimming(TextTrimming::CharacterEllipsis)
                 .max_lines(righe)
         };
-        let schede: Vec<(u64, View)> = siti()
+        let schede: Vec<View> = siti()
             .iter()
-            .enumerate()
-            .map(|(i, s)| {
+            .map(|s| {
                 let indirizzo = s.indirizzo().to_string();
                 let breve = indirizzo
                     .trim_start_matches("https://")
@@ -581,29 +580,37 @@ impl Pescatore {
                         HyperlinkButton::new()
                             .on_click(vista.message(Messaggio::ApriIndirizzo(indirizzo.clone())))
                             .content(breve)
-                            .tooltip(indirizzo),
+                            ,
                         testo(format!("Esempio: {}", s.esempio()), 11.0, 3)
                             .opacity(0.65)
-                            .tooltip(s.esempio().to_string()),
+                            ,
                     )))
                     .into();
-                (i as u64, scheda)
+                scheda
             })
             .collect();
+        // Due schede per riga. (Attenzione: con un `.tooltip()` in questo dialogo il programma
+        // si chiudeva all'avvio.)
+        let mut righe: Vec<(u64, View)> = Vec::new();
+        let mut schede = schede.into_iter();
+        while let Some(prima) = schede.next() {
+            let seconda = schede.next().unwrap_or_else(View::empty);
+            let riga: View = Grid::new()
+                .columns([GridLength::STAR, GridLength::STAR])
+                .width(496.0)
+                .children((prima, Border::new().grid_column(1).content(seconda)))
+                .into();
+            righe.push((righe.len() as u64, riga));
+        }
         ContentDialog::new()
             .is_open(self.siti_aperti)
             .title("Siti supportati")
             .close_button_text("Chiudi")
             .on_closed(vista.callback(|_| Messaggio::ChiudiSiti))
             .content(
-                ScrollViewer::new().max_height(420.0).content(
-                    VariableSizedWrapGrid::new()
-                        .orientation(Orientation::Horizontal)
-                        .item_width(248.0)
-                        .item_height(168.0)
-                        .width(496.0)
-                        .keyed_children(schede),
-                ),
+                ScrollViewer::new()
+                    .max_height(420.0)
+                    .content(StackPanel::new().keyed_children(righe)),
             )
             .into()
     }

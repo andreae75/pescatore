@@ -1,6 +1,6 @@
 [package]
 name = "pescatore-nucleo"
-version = "0.1.7"
+version = "0.1.8"
 edition = "2024"
 description = "La parte di Pescatore comune alle finestre GTK4 e WinUI 3"
 license = "MIT"
