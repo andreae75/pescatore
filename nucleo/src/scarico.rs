@@ -12,7 +12,9 @@ use anyhow::{Context, Result, anyhow, bail};
 use crate::impostazioni::Impostazioni;
 use crate::misure::{Misure, Statistiche, formatta_byte, formatta_durata, formatta_velocita};
 use crate::registro::Registro;
+use crate::scheda;
 use crate::sito::{Formato, Origine, Sito, pulisci, trova};
+use crate::video;
 use crate::web::Web;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -236,6 +238,15 @@ fn scarica_con_log(
     esito
 }
 
+/// La scheda è un di più: se non riesce, il video resta buono. Dà la riga per il log.
+fn scheda_del_video(web: &Web, sito: &dyn Sito, url: &str, video: &Path) -> String {
+    match scheda::salva(web, sito, url, video) {
+        Ok(Some(dove)) => format!("Scheda: {}", dove.display()),
+        Ok(None) => "Scheda: il sito non ne ha".into(),
+        Err(e) => format!("Scheda non creata: {e:#}"),
+    }
+}
+
 fn lavora(
     sito: &dyn Sito,
     url: &str,
@@ -289,6 +300,24 @@ fn lavora(
     });
 
     let titolo = pulisci(&galleria.titolo);
+    // Un video già unito non si riscarica da capo.
+    if let Some(fatto) = ["mp4", "ts"]
+        .map(|e| radice.join(format!("{titolo}.{e}")))
+        .into_iter()
+        .find(|f| sito.video() && f.exists())
+    {
+        scrivi(format!("Video già presente: {}", fatto.display()));
+        scrivi(scheda_del_video(&web, sito, url, &fatto));
+        return Ok(Risultato {
+            destinazione: fatto,
+            scaricate: 0,
+            saltate: totale,
+            fallite: 0,
+            impacchettato: false,
+            byte: 0,
+            durata: Duration::ZERO,
+        });
+    }
     // I file di questo giro: servono per il CBR, che non deve prendere il log né altro.
     let mut presenti: Vec<PathBuf> = Vec::new();
     let (mut scaricate, mut saltate, mut fallite) = (0, 0, 0);
@@ -306,7 +335,7 @@ fn lavora(
             let mut indirizzo = String::new();
             let provato = (|| -> Result<(Esito, u64, PathBuf)> {
                 indirizzo = match &immagine.origine {
-                    Origine::Url(u) => u.clone(),
+                    Origine::Url(u) | Origine::Cifrato { url: u, .. } => u.clone(),
                     Origine::Pagina(p) => {
                         scrivi(format!(
                             "{indice:04} tentativo {tentativo}/{tentativi}: leggo la pagina {p}"
@@ -323,8 +352,17 @@ fn lavora(
                 if dest.exists() {
                     return Ok((Esito::Saltata, 0, dest));
                 }
-                let byte =
-                    web.scarica(&indirizzo, &dest, &immagine.referer, sito.solo_immagini())?;
+                let byte = match &immagine.origine {
+                    Origine::Cifrato { chiave, iv, .. } => {
+                        let cifrato = web.byte(&indirizzo, &immagine.referer)?;
+                        let chiaro = video::decifra(cifrato, chiave, iv)?;
+                        let parte = dest.with_extension("parte");
+                        std::fs::write(&parte, &chiaro)?;
+                        std::fs::rename(&parte, &dest)?;
+                        chiaro.len() as u64
+                    }
+                    _ => web.scarica(&indirizzo, &dest, &immagine.referer, sito.solo_immagini())?,
+                };
                 Ok((Esito::Scaricata, byte, dest))
             })();
             let durata = inizio.elapsed().as_millis();
@@ -387,7 +425,25 @@ fn lavora(
     }
 
     // Con immagini mancanti le immagini restano: rilanciando si riprende da lì.
-    if formato == Formato::Cbr && fallite == 0 {
+    if sito.video() && fallite == 0 {
+        manda(Evento::Stato("Unisco i pezzi del video...".into()));
+        scrivi(format!("Unisco {} pezzi", presenti.len()));
+        let destinazione = video::unisci(&presenti, radice, &titolo)?;
+        scrivi(scheda_del_video(&web, sito, url, &destinazione));
+        for f in &presenti {
+            std::fs::remove_file(f).with_context(|| format!("rimozione di {}", f.display()))?;
+        }
+        return Ok(Risultato {
+            destinazione,
+            scaricate,
+            saltate,
+            fallite,
+            impacchettato: false,
+            byte: misure.statistiche().byte,
+            durata: misure.inizio().elapsed(),
+        });
+    }
+    if formato == Formato::Cbr && !sito.video() && fallite == 0 {
         manda(Evento::Impacchetto);
         scrivi(format!("Impacchetto {} file in un CBR", presenti.len()));
         let cbr = radice.join(format!("{titolo}.cbr"));

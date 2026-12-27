@@ -10,7 +10,7 @@ use windows_reactor::*;
 
 use crate::appunti::Appunti;
 use crate::avviso::{self, Avviso};
-use crate::coda::{Coda, Scarico, Stato};
+use crate::coda::{Coda, Pezzo, Scarico, Stato};
 use crate::libreria::{self, Fumetto};
 use crate::vassoio::{self, Richiesta, Vassoio};
 use crate::{icona, primopiano};
@@ -43,6 +43,7 @@ enum Messaggio {
     ApriImpostazioni,
     ApriSiti,
     ChiudiSiti,
+    ApriIndirizzo(String),
     ChiudiImpostazioni,
     Cartella(String),
     Sfoglia,
@@ -76,8 +77,13 @@ struct Pescatore {
 
 /// Apre Esplora file sulla cartella, o sul file `.cbr` selezionato.
 /// Apre il fumetto in Retino, che sta nella stessa cartella di Pescatore (`C:\Bin\Rustbox`);
-/// senza Retino lo mostra in Esplora file.
+/// senza Retino lo mostra in Esplora file. Un video va al lettore di Windows.
 fn leggi(percorso: &Path) {
+    if libreria::e_video(percorso) {
+        // Esplora, con un file, lo apre con il suo programma.
+        let _ = std::process::Command::new("explorer").arg(percorso).spawn();
+        return;
+    }
     let retino = std::env::current_exe()
         .ok()
         .and_then(|e| Some(e.parent()?.join("Retino.exe")))
@@ -102,6 +108,70 @@ fn mostra_in_esplora(percorso: &Path) {
         comando.raw_arg(format!("/select,\"{}\"", percorso.display()));
     }
     let _ = comando.spawn();
+}
+
+/// La mappa dello scarico, come quelle dei vecchi deframmentatori: larga quanto la scheda,
+/// al massimo 8 righe.
+const RIGHE: usize = 8;
+/// Un quadratino con il suo spazio.
+const PASSO: f64 = 6.0;
+/// Quello che nella finestra sta ai lati della mappa: margini, riquadro del sito e pulsanti.
+const AI_LATI: f64 = 250.0;
+
+/// Con più pezzi che quadratini, ogni quadratino ne riassume un gruppo: un fallito si vede
+/// sempre, ed è pieno solo quando lo è tutto il gruppo (viola mentre si riempie).
+fn mappa(pezzi: &[Pezzo], in_corso: bool) -> View {
+    let larga = primopiano::larghezza().unwrap_or(660.0) - AI_LATI;
+    let colonne = ((larga / PASSO) as usize).clamp(32, 240);
+    // Oltre un certo numero la finestra diventa pesante da ridisegnare.
+    let quanti = pezzi.len().min(colonne * RIGHE).min(1600);
+    // Il primo pezzo ancora da fare è quello che si sta scaricando.
+    let ora = pezzi.iter().position(|p| *p == Pezzo::DaFare);
+    let mut quadratini = Vec::with_capacity(quanti);
+    for n in 0..quanti {
+        let da = n * pezzi.len() / quanti;
+        let a = (n + 1) * pezzi.len() / quanti;
+        let gruppo = &pezzi[da..a];
+        let (r, g, b) = if gruppo.contains(&Pezzo::Fallito) {
+            (255, 200, 40)
+        } else if in_corso && ora.is_some_and(|i| (da..a).contains(&i)) {
+            (170, 140, 255)
+        } else if gruppo.contains(&Pezzo::DaFare) {
+            (110, 110, 110)
+        } else if gruppo.iter().all(|p| *p == Pezzo::GiaPresente) {
+            (70, 225, 100)
+        } else {
+            (255, 80, 85)
+        };
+        quadratini.push(
+            Border::new()
+                .width(5.0)
+                .height(5.0)
+                .margin(Thickness::new(0.0, 0.0, 1.0, 1.0))
+                .background(Color::argb(255, r, g, b)),
+        );
+    }
+    let mut righe = Vec::new();
+    let mut resto = quadratini.into_iter().peekable();
+    while resto.peek().is_some() {
+        let riga: Vec<(u64, View)> = resto
+            .by_ref()
+            .take(colonne)
+            .enumerate()
+            .map(|(i, q)| (i as u64, q.into()))
+            .collect();
+        righe.push((
+            righe.len() as u64,
+            View::from(
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .keyed_children(riga),
+            ),
+        ));
+    }
+    StackPanel::new()
+        .margin(Thickness::new(0.0, 6.0, 0.0, 0.0))
+        .keyed_children(righe)
 }
 
 /// Una copertina: riempie il riquadro, tagliando i bordi se le proporzioni non tornano.
@@ -264,7 +334,8 @@ impl Pescatore {
             let manca = st.mancanti.map_or("…".to_string(), formatta_durata);
             centro.push(
                 riga(format!(
-                    "{} di {} pagine · {} · {} · mancano {manca}",
+                    "{}% · {} di {} pagine · {} · {} · mancano {manca}",
+                    st.fatte() * 100 / st.totale,
                     st.fatte(),
                     st.totale,
                     formatta_byte(st.byte),
@@ -274,13 +345,15 @@ impl Pescatore {
                 .into(),
             );
         }
-        if s.stato == Stato::InCorso {
+        let in_corso = s.stato == Stato::InCorso;
+        let fermo_a_meta = matches!(s.stato, Stato::InPausa | Stato::ConErrori(..));
+        if (in_corso || fermo_a_meta) && !s.pezzi.is_empty() {
+            centro.push(mappa(&s.pezzi, in_corso));
+        } else if in_corso {
+            // Finché non si sa quanti sono i pezzi.
             centro.push(
                 ProgressBar::new()
-                    .minimum(0.0)
-                    .maximum(s.totale.max(1) as f64)
-                    .value(s.fatte as f64)
-                    .is_indeterminate(s.totale == 0)
+                    .is_indeterminate(true)
                     .margin(Thickness::new(0.0, 6.0, 0.0, 0.0))
                     .into(),
             );
@@ -317,8 +390,12 @@ impl Pescatore {
                 },
                 Self::pulsante(Symbol::Cancel, "Annulla", cb(Messaggio::Annulla(id))),
             ],
-            Stato::Finito(_) => vec![
-                Self::pulsante(Symbol::View, "Leggi", cb(Messaggio::Leggi(id))),
+            Stato::Finito(p) => vec![
+                if libreria::e_video(p) {
+                    Self::pulsante(Symbol::Play, "Guarda", cb(Messaggio::Leggi(id)))
+                } else {
+                    Self::pulsante(Symbol::View, "Leggi", cb(Messaggio::Leggi(id)))
+                },
                 Self::pulsante(
                     Symbol::Folder,
                     "Mostra in Esplora file",
@@ -339,9 +416,25 @@ impl Pescatore {
             );
         }
 
-        let copertina: View = match &s.copertina {
-            Some(byte) => immagine(byte),
-            None => Border::new()
+        // Mentre aspetta o scarica si vede da quale sito.
+        let dal_sito = s
+            .icona
+            .as_ref()
+            .filter(|_| matches!(s.stato, Stato::InAttesa | Stato::InCorso));
+        let copertina: View = match (&s.copertina, dal_sito) {
+            (Some(byte), _) => immagine(byte),
+            (None, Some(byte)) => Border::new()
+                .background(colore)
+                .content(
+                    Image::new()
+                        .source_data(EncodedImage::new(byte.clone()))
+                        .width(32.0)
+                        .height(32.0)
+                        .horizontal_alignment(HorizontalAlignment::Center)
+                        .vertical_alignment(VerticalAlignment::Center),
+                )
+                .into(),
+            (None, None) => Border::new()
                 .background(colore)
                 .content(
                     SymbolIcon::new()
@@ -456,34 +549,45 @@ impl Pescatore {
             .keyed_children(celle)
     }
 
-    /// L'elenco dei siti che sappiamo leggere, ognuno con il suo collegamento.
+    /// I siti che sappiamo leggere, a griglia: testi da selezionare e collegamento da cliccare.
     fn siti_dialogo(&self, vista: &mut ViewContext<Self>) -> View {
-        let voci: Vec<(u64, View)> = siti()
+        let testo = |t: String, corpo: f64, righe: i32| {
+            TextBlock::new()
+                .text(t)
+                .font_size(corpo)
+                .is_text_selection_enabled(true)
+                .text_wrapping(TextWrapping::Wrap)
+                .text_trimming(TextTrimming::CharacterEllipsis)
+                .max_lines(righe)
+        };
+        let schede: Vec<(u64, View)> = siti()
             .iter()
             .enumerate()
             .map(|(i, s)| {
-                let riga: View = StackPanel::new()
-                    .spacing(1.0)
-                    .margin(Thickness::new(0.0, 0.0, 0.0, 10.0))
-                    .children((
-                        TextBlock::new()
-                            .text(s.nome())
-                            .font_weight(FontWeight::SEMI_BOLD),
-                        TextBlock::new().text(s.cosa_scarica()).font_size(12.0),
-                        // Il collegamento si apre nel browser; se l'indirizzo non va bene, resta il testo.
+                let indirizzo = s.indirizzo().to_string();
+                let breve = indirizzo
+                    .trim_start_matches("https://")
+                    .trim_start_matches("www.")
+                    .trim_end_matches('/')
+                    .to_string();
+                let scheda: View = Border::new()
+                    .margin(Thickness::new(0.0, 0.0, 8.0, 8.0))
+                    .padding(Thickness::new(10.0, 8.0, 10.0, 8.0))
+                    .corner_radius(6.0)
+                    .background(ThemeBrush::CardBackground)
+                    .content(StackPanel::new().spacing(2.0).children((
+                        testo(s.nome().to_string(), 14.0, 1).font_weight(FontWeight::SEMI_BOLD),
+                        testo(s.cosa_scarica().to_string(), 12.0, 2),
                         HyperlinkButton::new()
-                            .navigate_uri(s.indirizzo())
-                            .map(|b| b.content(s.indirizzo()))
-                            .unwrap_or_else(|_| TextBlock::new().text(s.indirizzo()).into()),
-                        TextBlock::new()
-                            .text(format!("Esempio: {}", s.esempio()))
-                            .font_size(11.0)
+                            .on_click(vista.message(Messaggio::ApriIndirizzo(indirizzo.clone())))
+                            .content(breve)
+                            .tooltip(indirizzo),
+                        testo(format!("Esempio: {}", s.esempio()), 11.0, 3)
                             .opacity(0.65)
-                            .text_wrapping(TextWrapping::Wrap)
-                            .max_width(420.0),
-                    ))
+                            .tooltip(s.esempio().to_string()),
+                    )))
                     .into();
-                (i as u64, riga)
+                (i as u64, scheda)
             })
             .collect();
         ContentDialog::new()
@@ -492,9 +596,14 @@ impl Pescatore {
             .close_button_text("Chiudi")
             .on_closed(vista.callback(|_| Messaggio::ChiudiSiti))
             .content(
-                ScrollViewer::new()
-                    .max_height(380.0)
-                    .content(StackPanel::new().keyed_children(voci)),
+                ScrollViewer::new().max_height(420.0).content(
+                    VariableSizedWrapGrid::new()
+                        .orientation(Orientation::Horizontal)
+                        .item_width(248.0)
+                        .item_height(168.0)
+                        .width(496.0)
+                        .keyed_children(schede),
+                ),
             )
             .into()
     }
@@ -690,6 +799,10 @@ impl Component for Pescatore {
             Messaggio::ApriImpostazioni => self.impostazioni_aperte = true,
             Messaggio::ApriSiti => self.siti_aperti = true,
             Messaggio::ChiudiSiti => self.siti_aperti = false,
+            // Lo apre il browser predefinito.
+            Messaggio::ApriIndirizzo(indirizzo) => {
+                let _ = std::process::Command::new("explorer").arg(indirizzo).spawn();
+            }
             Messaggio::ChiudiImpostazioni => self.impostazioni_aperte = false,
             Messaggio::Cartella(t) => {
                 if !t.trim().is_empty() {

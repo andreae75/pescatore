@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
+use pescatore_nucleo::sito::{Sito, icona};
+
 /// Quanti se ne mostrano, i più recenti.
 const QUANTI: usize = 60;
 /// Il doppio della griglia (170 px), per gli schermi ad alta densità.
@@ -16,7 +18,7 @@ const ALTEZZA: u32 = 340;
 #[derive(Clone)]
 pub struct Fumetto {
     pub titolo: String,
-    /// Il `.cbr`, o la cartella con le immagini.
+    /// Il `.cbr`, il video, o la cartella con le immagini.
     pub percorso: PathBuf,
     pub copertina: Option<Arc<[u8]>>,
 }
@@ -26,6 +28,15 @@ fn e_immagine(nome: &str) -> bool {
     [".jpg", ".jpeg", ".png", ".webp", ".gif"]
         .iter()
         .any(|e| nome.ends_with(e))
+}
+
+/// Un video finito: `.mp4`, o `.ts` che non sia uno dei pezzi numerati dello scarico.
+pub fn e_video(percorso: &Path) -> bool {
+    let estensione = |e: &str| percorso.extension().is_some_and(|x| x.eq_ignore_ascii_case(e));
+    let numerato = percorso
+        .file_stem()
+        .is_some_and(|n| n.to_string_lossy().chars().all(|c| c.is_ascii_digit()));
+    estensione("mp4") || (estensione("ts") && !numerato)
 }
 
 fn prima_nel_cbr(cbr: &Path) -> Option<Vec<u8>> {
@@ -61,7 +72,10 @@ pub fn copertina(percorso: &Path) -> Option<Arc<[u8]>> {
         return c.clone();
     }
     let fatta = (|| {
-        let byte = if percorso.is_dir() {
+        let byte = if e_video(percorso) {
+            // La copertina scaricata insieme alla scheda.
+            fs::read(percorso.with_extension("jpg")).ok()?
+        } else if percorso.is_dir() {
             fs::read(immagini(percorso).first()?).ok()?
         } else {
             prima_nel_cbr(percorso)?
@@ -81,6 +95,23 @@ pub fn copertina(percorso: &Path) -> Option<Arc<[u8]>> {
         .ok()?
         .insert(percorso.to_path_buf(), fatta.clone());
     fatta
+}
+
+/// L'icona del sito come PNG piccolo, chiesta una volta sola; va fatto fuori dalla finestra.
+pub fn icona_del_sito(sito: &dyn Sito) -> Option<Arc<[u8]>> {
+    static GIA_PRESE: OnceLock<Mutex<HashMap<&'static str, Arc<[u8]>>>> = OnceLock::new();
+    let cache = GIA_PRESE.get_or_init(Default::default);
+    if let Some(i) = cache.lock().ok()?.get(sito.nome()) {
+        return Some(i.clone());
+    }
+    let piccola = image::load_from_memory(&icona(sito)?).ok()?.thumbnail(64, 64);
+    let mut png = Vec::new();
+    piccola
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .ok()?;
+    let png = Arc::<[u8]>::from(png);
+    cache.lock().ok()?.insert(sito.nome(), png.clone());
+    Some(png)
 }
 
 /// I fumetti nella cartella, dal più recente; legge i file, quindi va fatto fuori dalla finestra.
@@ -108,9 +139,15 @@ pub fn leggi(cartella: &Path) -> Vec<Fumetto> {
                 .flatten()
                 .map(|e| e.path())
                 .find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("cbr")));
-            if let Some(cbr) = cbr {
-                let titolo = cbr.file_stem().unwrap_or_default().to_string_lossy().into();
-                trovati.push((quando(&cbr), titolo, cbr));
+            let video = fs::read_dir(&nome)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .find(|p| e_video(p));
+            if let Some(file) = cbr.or(video) {
+                let titolo = file.file_stem().unwrap_or_default().to_string_lossy().into();
+                trovati.push((quando(&file), titolo, file));
             } else if !immagini(&nome).is_empty() {
                 let titolo = nome
                     .file_name()

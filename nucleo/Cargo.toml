@@ -1,16 +1,20 @@
 [package]
 name = "pescatore-nucleo"
-version = "0.1.0"
+version = "0.1.7"
 edition = "2024"
 description = "La parte di Pescatore comune alle finestre GTK4 e WinUI 3"
 license = "MIT"
 
 [dependencies]
+aes = "0.8"
 anyhow = "1.0.105"
+base64 = "0.22"
+cbc = "0.1"
 dirs = "7.0.0"
 fd-lock = "4.0.4"
 regex = "1.13.2"
 scraper = "0.29.0"
+serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0.154"
 time = { version = "0.3.55", features = ["formatting", "local-offset", "macros"] }
 ureq = "3.5.2"
