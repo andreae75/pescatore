@@ -32,6 +32,9 @@ enum Messaggio {
     Vista(Option<String>),
     Libreria(Vec<Fumetto>),
     ApriFumetto(usize),
+    Cerca(String),
+    /// Un riquadro dei completati aperto o chiuso.
+    Gruppo(String, bool),
     Leggi(u64),
     ChiudiErrore,
     Riprova(u64),
@@ -62,6 +65,10 @@ struct Pescatore {
     completati: bool,
     /// `None` finché la prima lettura non è finita.
     libreria: Option<Vec<Fumetto>>,
+    /// Quello che si cerca tra i completati.
+    cerca: String,
+    /// I siti richiusi nei completati.
+    chiusi: std::collections::HashSet<String>,
     /// Quanti scarichi finiti c'erano: quando cambia, si rilegge la libreria.
     finiti: usize,
     impostazioni: Impostazioni,
@@ -110,27 +117,27 @@ fn mostra_in_esplora(percorso: &Path) {
     let _ = comando.spawn();
 }
 
-/// La mappa dello scarico, come quelle dei vecchi deframmentatori: larga quanto la scheda,
-/// al massimo 8 righe.
-const RIGHE: usize = 8;
-/// Un quadratino con il suo spazio.
-const PASSO: f64 = 6.0;
+/// La mappa dello scarico, come quelle dei vecchi deframmentatori: 100 quadratini, uno per
+/// ogni centesimo, su due righe.
+const COLONNE: usize = 50;
+const QUADRATINI: usize = 100;
 /// Quello che nella finestra sta ai lati della mappa: margini, riquadro del sito e pulsanti.
 const AI_LATI: f64 = 250.0;
 
-/// Con più pezzi che quadratini, ogni quadratino ne riassume un gruppo: un fallito si vede
-/// sempre, ed è pieno solo quando lo è tutto il gruppo (viola mentre si riempie).
+/// Ogni quadratino riassume i pezzi del suo centesimo (con meno di cento pezzi, un pezzo ne
+/// prende più d'uno): un fallito si vede sempre, ed è pieno solo quando lo è tutto il gruppo
+/// (viola mentre si riempie).
 fn mappa(pezzi: &[Pezzo], in_corso: bool) -> View {
+    // I quadratini si allargano con la finestra.
     let larga = primopiano::larghezza().unwrap_or(660.0) - AI_LATI;
-    let colonne = ((larga / PASSO) as usize).clamp(32, 240);
-    // Oltre un certo numero la finestra diventa pesante da ridisegnare.
-    let quanti = pezzi.len().min(colonne * RIGHE).min(1600);
+    let lato = ((larga / COLONNE as f64).floor() - 2.0).clamp(6.0, 16.0);
+    let quanti = if pezzi.is_empty() { 0 } else { QUADRATINI };
     // Il primo pezzo ancora da fare è quello che si sta scaricando.
     let ora = pezzi.iter().position(|p| *p == Pezzo::DaFare);
     let mut quadratini = Vec::with_capacity(quanti);
     for n in 0..quanti {
         let da = n * pezzi.len() / quanti;
-        let a = (n + 1) * pezzi.len() / quanti;
+        let a = ((n + 1) * pezzi.len() / quanti).max(da + 1);
         let gruppo = &pezzi[da..a];
         let (r, g, b) = if gruppo.contains(&Pezzo::Fallito) {
             (255, 200, 40)
@@ -145,9 +152,9 @@ fn mappa(pezzi: &[Pezzo], in_corso: bool) -> View {
         };
         quadratini.push(
             Border::new()
-                .width(5.0)
-                .height(5.0)
-                .margin(Thickness::new(0.0, 0.0, 1.0, 1.0))
+                .width(lato)
+                .height(lato)
+                .margin(Thickness::new(0.0, 0.0, 2.0, 2.0))
                 .background(Color::argb(255, r, g, b)),
         );
     }
@@ -156,7 +163,7 @@ fn mappa(pezzi: &[Pezzo], in_corso: bool) -> View {
     while resto.peek().is_some() {
         let riga: Vec<(u64, View)> = resto
             .by_ref()
-            .take(colonne)
+            .take(COLONNE)
             .enumerate()
             .map(|(i, q)| (i as u64, q.into()))
             .collect();
@@ -488,7 +495,7 @@ impl Pescatore {
             .into()
     }
 
-    /// La griglia delle copertine dei fumetti già scaricati.
+    /// Le copertine di quello che è già scaricato, raccolte per sito in riquadri richiudibili.
     fn griglia(&self, vista: &mut ViewContext<Self>) -> View {
         let Some(libreria) = &self.libreria else {
             return ProgressRing::new()
@@ -502,10 +509,13 @@ impl Pescatore {
                 "Quelli scaricati nella cartella di salvataggio compaiono qui.",
             );
         }
-        let celle: Vec<(u64, View)> = libreria
-            .iter()
-            .enumerate()
-            .map(|(i, f)| {
+        // I siti nell'ordine dell'ultimo scarico: la libreria è già dal più recente.
+        let mut gruppi: Vec<(&str, Vec<(u64, View)>)> = Vec::new();
+        let cercato = self.cerca.trim().to_lowercase();
+        for (i, f) in libreria.iter().enumerate() {
+            if !f.titolo.to_lowercase().contains(&cercato) {
+                continue;
+            }
                 let copertina: View = match &f.copertina {
                     Some(byte) => immagine(byte),
                     None => Border::new()
@@ -539,14 +549,72 @@ impl Pescatore {
                         )),
                     )
                     .tooltip(f.percorso.display().to_string());
-                (i as u64, cella)
+            let cella = (i as u64, cella);
+            match gruppi.iter_mut().find(|(s, _)| *s == f.sito) {
+                Some((_, celle)) => celle.push(cella),
+                None => gruppi.push((&f.sito, vec![cella])),
+            }
+        }
+        let riquadri: Vec<(u64, View)> = gruppi
+            .into_iter()
+            .enumerate()
+            .map(|(n, (sito, celle))| {
+                let icona: View = libreria
+                    .iter()
+                    .find(|f| f.sito == sito)
+                    .and_then(|f| f.icona.as_ref())
+                    .map_or_else(View::empty, |byte| {
+                        Border::new()
+                            .width(20.0)
+                            .height(20.0)
+                            .content(immagine(byte))
+                            .into()
+                    });
+                let titolo = StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .children((
+                        icona,
+                        TextBlock::new()
+                            .text(format!("{sito} ({})", celle.len()))
+                            .font_weight(FontWeight::SEMI_BOLD),
+                    ));
+                let dentro = VariableSizedWrapGrid::new()
+                    .orientation(Orientation::Horizontal)
+                    .item_width(144.0)
+                    .item_height(232.0)
+                    .keyed_children(celle);
+                let nome = sito.to_string();
+                let riquadro: View = Expander::new()
+                    .is_expanded(!cercato.is_empty() || !self.chiusi.contains(sito))
+                    .on_is_expanded_changed(
+                        vista.callback(move |aperto| Messaggio::Gruppo(nome.clone(), aperto)),
+                    )
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .margin(Thickness::new(0.0, 0.0, 0.0, 8.0))
+                    .slots([
+                        SlotView::new(ExpanderSlot::Header, titolo),
+                        SlotView::new(ExpanderSlot::Content, dentro),
+                    ]);
+                (n as u64, riquadro)
             })
             .collect();
-        VariableSizedWrapGrid::new()
-            .orientation(Orientation::Horizontal)
-            .item_width(144.0)
-            .item_height(232.0)
-            .keyed_children(celle)
+        let niente: View = if riquadri.is_empty() {
+            TextBlock::new()
+                .text("Nessun titolo corrisponde")
+                .opacity(0.65)
+                .into()
+        } else {
+            View::empty()
+        };
+        StackPanel::new().spacing(8.0).children((
+            TextBox::new()
+                .text(self.cerca.clone())
+                .placeholder_text("Cerca per titolo")
+                .on_text_changed(vista.callback(Messaggio::Cerca)),
+            niente,
+            StackPanel::new().keyed_children(riquadri),
+        ))
     }
 
     /// I siti che sappiamo leggere, a griglia: testi da selezionare e collegamento da cliccare.
@@ -686,6 +754,8 @@ impl Component for Pescatore {
             ferma: false,
             completati: false,
             libreria: None,
+            chiusi: Default::default(),
+            cerca: String::new(),
             finiti: 0,
             impostazioni: Impostazioni::carica(),
             indirizzo: String::new(),
@@ -762,6 +832,16 @@ impl Component for Pescatore {
                 }
             }
             Messaggio::Libreria(l) => self.libreria = Some(l),
+            Messaggio::Cerca(testo) => self.cerca = testo,
+            // Mentre si cerca i riquadri stanno tutti aperti: non è una scelta da ricordare.
+            Messaggio::Gruppo(..) if !self.cerca.is_empty() => {}
+            Messaggio::Gruppo(sito, aperto) => {
+                if aperto {
+                    self.chiusi.remove(&sito);
+                } else {
+                    self.chiusi.insert(sito);
+                }
+            }
             Messaggio::ApriFumetto(i) => {
                 if let Some(f) = self.libreria.iter().flatten().nth(i) {
                     leggi(&f.percorso);

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
-use pescatore_nucleo::sito::{Sito, icona};
+use pescatore_nucleo::sito::{Sito, icona, siti};
 
 /// Quanti se ne mostrano, i più recenti.
 const QUANTI: usize = 60;
@@ -21,6 +21,9 @@ pub struct Fumetto {
     /// Il `.cbr`, il video, o la cartella con le immagini.
     pub percorso: PathBuf,
     pub copertina: Option<Arc<[u8]>>,
+    /// La cartella del sito da cui viene, e la sua icona.
+    pub sito: String,
+    pub icona: Option<Arc<[u8]>>,
 }
 
 fn e_immagine(nome: &str) -> bool {
@@ -162,10 +165,30 @@ pub fn leggi(cartella: &Path) -> Vec<Fumetto> {
     trovati
         .into_iter()
         .take(QUANTI)
-        .map(|(_, titolo, percorso)| Fumetto {
-            copertina: copertina(&percorso),
-            titolo,
-            percorso,
+        .map(|(_, titolo, percorso)| {
+            // `cartella\<sito>\<nome>\file` oppure, per le immagini sciolte, `cartella\<sito>\<nome>`.
+            let nome = if percorso.is_dir() {
+                Some(percorso.as_path())
+            } else {
+                percorso.parent()
+            };
+            let sito = nome
+                .and_then(Path::parent)
+                .and_then(Path::file_name)
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let icona = siti()
+                .iter()
+                .find(|s| s.nome().eq_ignore_ascii_case(&sito))
+                .and_then(|s| icona_del_sito(*s));
+            Fumetto {
+                copertina: copertina(&percorso),
+                titolo,
+                percorso,
+                sito,
+                icona,
+            }
         })
         .collect()
 }
