@@ -775,6 +775,8 @@ impl Component for Pescatore {
                 if !self.finestra_pronta {
                     self.finestra_pronta = true;
                     icona::applica();
+                    // Anche se è nascosta vicino all'orologio, un altro avvio la riapre.
+                    rustbox::unica::aggancia(|_| vassoio::mostra());
                     self.vassoio = Vassoio::crea();
                     if self.impostazioni.in_primo_piano {
                         primopiano::imposta(true);
@@ -1163,6 +1165,12 @@ impl Pescatore {
 }
 
 pub fn avvia() {
+    // Un solo Pescatore (salvo scelta diversa in Plancia): un altro avvio mostra quello aperto.
+    if rustbox::impostazioni::una_copia(&rustbox::impostazioni::Ini::di("pescatore", "Pescatore"))
+        && rustbox::unica::passata_a_quella_aperta("pescatore", &[])
+    {
+        return;
+    }
     // Due finestre: Pescatore e l'avviso, nascosto finché non serve.
     let finestre = [
         View::component::<Pescatore>(()),

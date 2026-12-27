@@ -1,6 +1,6 @@
 [package]
 name = "pescatore-winui"
-version = "0.1.9"
+version = "0.1.10"
 edition = "2024"
 description = "Pescatore con la finestra WinUI 3"
 license = "MIT"
@@ -16,6 +16,7 @@ winresource = "0.1"
 anyhow = "1"
 arboard = { version = "3", default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "ico"] }
+rustbox = { git = "https://github.com/andreae75/rustbox" }
 pescatore-nucleo = { path = "../nucleo" }
 rfd = "0.15"
 tray-icon = { version = "0.28", default-features = false }
