@@ -3,7 +3,7 @@
 //! della coda e aggiorna le schede sul posto (senza ricostruirle: i pulsanti restano cliccabili).
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -14,7 +14,7 @@ use gtk::{gdk, gio, glib};
 use pescatore_nucleo::sito::{siti, trova};
 use pescatore_nucleo::{Formato, Impostazioni, formatta_byte, formatta_durata, formatta_velocita};
 
-use crate::coda::{Coda, Scarico, Stato};
+use crate::coda::{Coda, Pezzo, Scarico, Stato};
 use crate::libreria::{self, Fumetto};
 
 const APP_ID: &str = "io.github.andreae75.Pescatore";
@@ -26,6 +26,7 @@ const STILE: &str = "
 .pesc-errore { background: #7a1f1f; color: white; border-radius: 6px; padding: 8px 12px; }
 .pesc-copertina { border-radius: 4px; background: alpha(currentColor, 0.12); }
 .pesc-titolo { font-weight: 600; font-size: 20px; }
+.pesc-sito { background: alpha(currentColor, 0.06); border-radius: 8px; padding: 8px 10px; }
 ";
 
 /// Una scheda della coda: i pezzi che cambiano mentre si scarica.
@@ -37,6 +38,11 @@ struct Scheda {
     dettaglio: gtk::Label,
     cifre: gtk::Label,
     barra: gtk::ProgressBar,
+    /// La mappa a quadratini e quello che disegna: i pezzi, e se lo scarico è in corso.
+    mappa: gtk::DrawingArea,
+    pezzi: Rc<RefCell<(Vec<Pezzo>, bool)>>,
+    /// Che cosa mostra il riquadro a sinistra finché non c'è la copertina.
+    figura: String,
     azioni: gtk::Box,
     /// Da cosa dipendono i pulsanti: quando cambia, si rifanno.
     chiave: String,
@@ -51,8 +57,13 @@ struct Pescatore {
     testo_errore: gtk::Label,
     schermate: gtk::Stack,
     elenco: gtk::Box,
-    griglia: gtk::FlowBox,
+    /// I riquadri dei completati, uno per sito.
+    gruppi: gtk::Box,
     griglia_vuota: gtk::Stack,
+    niente: gtk::Label,
+    /// Quello che si cerca tra i completati, e i siti richiusi.
+    cerca: RefCell<String>,
+    chiusi: RefCell<HashSet<String>>,
     scheda_coda: gtk::ToggleButton,
     scheda_completati: gtk::ToggleButton,
     comandi: gtk::Box,
@@ -144,7 +155,12 @@ fn vuoto(titolo: &str, spiegazione: &str) -> gtk::Box {
 }
 
 /// Apre il fumetto in Retino, se c'è; altrimenti con il programma predefinito del sistema.
+/// Un video va sempre al programma predefinito.
 fn leggi(percorso: &Path) {
+    if libreria::e_video(percorso) {
+        apri(percorso, None);
+        return;
+    }
     let retino = std::env::var_os("PATH")
         .into_iter()
         .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
@@ -178,6 +194,70 @@ fn mostra(percorso: &Path, finestra: &gtk::ApplicationWindow) {
             |_| {},
         );
     }
+}
+
+/// La mappa dello scarico, come quelle dei vecchi deframmentatori: 100 quadratini su due
+/// righe, uno per centesimo. Un fallito si vede sempre; un quadratino è pieno solo quando lo è
+/// tutto il suo gruppo (viola mentre si riempie).
+const COLONNE: usize = 50;
+const QUADRATINI: usize = 100;
+
+fn disegna_mappa(c: &gtk::cairo::Context, larga: i32, pezzi: &[Pezzo], in_corso: bool) {
+    if pezzi.is_empty() {
+        return;
+    }
+    let lato = ((larga as f64 / COLONNE as f64).floor() - 2.0).clamp(4.0, 16.0);
+    let ora = pezzi.iter().position(|p| *p == Pezzo::DaFare);
+    for n in 0..QUADRATINI {
+        let da = n * pezzi.len() / QUADRATINI;
+        let a = ((n + 1) * pezzi.len() / QUADRATINI).max(da + 1).min(pezzi.len());
+        let gruppo = &pezzi[da.min(pezzi.len() - 1)..a];
+        let (r, g, b) = if gruppo.contains(&Pezzo::Fallito) {
+            (255, 200, 40)
+        } else if in_corso && ora.is_some_and(|i| (da..a).contains(&i)) {
+            (170, 140, 255)
+        } else if gruppo.contains(&Pezzo::DaFare) {
+            (110, 110, 110)
+        } else if gruppo.iter().all(|p| *p == Pezzo::GiaPresente) {
+            (70, 225, 100)
+        } else {
+            (255, 80, 85)
+        };
+        let (x, y) = ((n % COLONNE) as f64 * (lato + 2.0), (n / COLONNE) as f64 * (lato + 2.0));
+        c.set_source_rgb(r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0);
+        c.rectangle(x, y, lato, lato);
+        let _ = c.fill();
+    }
+}
+
+/// Una copertina dei completati, con il titolo sotto: un clic la apre.
+fn cella(f: &Fumetto) -> gtk::Button {
+    let copertina = riquadro(124, 172);
+    match f.copertina.as_deref().and_then(|b| immagine(b, 124, 172)) {
+        Some(i) => copertina.append(&i),
+        None if libreria::e_video(&f.percorso) => {
+            copertina.append(&segnaposto("video-x-generic-symbolic"))
+        }
+        None => copertina.append(&segnaposto("image-x-generic-symbolic")),
+    }
+    let titolo = gtk::Label::new(Some(&f.titolo));
+    titolo.set_wrap(true);
+    titolo.set_lines(2);
+    titolo.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    titolo.set_max_width_chars(16);
+    titolo.set_width_chars(16);
+    titolo.add_css_class("pesc-sotto");
+    let colonna = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    colonna.set_halign(gtk::Align::Center);
+    colonna.append(&copertina);
+    colonna.append(&titolo);
+    let b = gtk::Button::new();
+    b.set_child(Some(&colonna));
+    b.add_css_class("flat");
+    b.set_tooltip_text(Some(&f.percorso.display().to_string()));
+    let percorso = f.percorso.clone();
+    b.connect_clicked(move |_| leggi(&percorso));
+    b
 }
 
 fn indirizzi_supportati(testo: &str) -> Option<String> {
@@ -237,37 +317,64 @@ impl Pescatore {
     }
 
     fn mostra_libreria(self: &P, l: Vec<Fumetto>) {
-        while let Some(f) = self.griglia.first_child() {
-            self.griglia.remove(&f);
-        }
         self.griglia_vuota
             .set_visible_child_name(if l.is_empty() { "vuoto" } else { "griglia" });
-        for f in &l {
-            let copertina = riquadro(124, 172);
-            match f.copertina.as_deref().and_then(|b| immagine(b, 124, 172)) {
-                Some(i) => copertina.append(&i),
-                None => copertina.append(&segnaposto("image-x-generic-symbolic")),
-            }
-            let titolo = gtk::Label::new(Some(&f.titolo));
-            titolo.set_wrap(true);
-            titolo.set_lines(2);
-            titolo.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            titolo.set_max_width_chars(16);
-            titolo.set_width_chars(16);
-            titolo.add_css_class("pesc-sotto");
-            let colonna = gtk::Box::new(gtk::Orientation::Vertical, 6);
-            colonna.set_halign(gtk::Align::Center);
-            colonna.append(&copertina);
-            colonna.append(&titolo);
-            let b = gtk::Button::new();
-            b.set_child(Some(&colonna));
-            b.add_css_class("flat");
-            b.set_tooltip_text(Some(&f.percorso.display().to_string()));
-            let percorso = f.percorso.clone();
-            b.connect_clicked(move |_| leggi(&percorso));
-            self.griglia.append(&b);
-        }
         *self.libreria.borrow_mut() = l;
+        self.disponi_libreria();
+    }
+
+    /// Le copertine di quello che è già scaricato, raccolte per sito in riquadri richiudibili,
+    /// nell'ordine dell'ultimo scarico. Mentre si cerca, i riquadri stanno tutti aperti.
+    fn disponi_libreria(self: &P) {
+        while let Some(f) = self.gruppi.first_child() {
+            self.gruppi.remove(&f);
+        }
+        let libreria = self.libreria.borrow();
+        let cercato = self.cerca.borrow().trim().to_lowercase();
+        let mut gruppi: Vec<(&str, Vec<&Fumetto>)> = Vec::new();
+        for f in libreria.iter().filter(|f| f.titolo.to_lowercase().contains(&cercato)) {
+            match gruppi.iter_mut().find(|(s, _)| *s == f.sito) {
+                Some((_, fumetti)) => fumetti.push(f),
+                None => gruppi.push((&f.sito, vec![f])),
+            }
+        }
+        self.niente.set_visible(gruppi.is_empty());
+        for (sito, fumetti) in gruppi {
+            let griglia = gtk::FlowBox::new();
+            griglia.set_selection_mode(gtk::SelectionMode::None);
+            griglia.set_homogeneous(true);
+            griglia.set_valign(gtk::Align::Start);
+            griglia.set_halign(gtk::Align::Start);
+            griglia.set_max_children_per_line(30);
+            for f in &fumetti {
+                griglia.append(&cella(f));
+            }
+            let testata = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            if let Some(i) = fumetti[0].icona.as_deref().and_then(|b| immagine(b, 20, 20)) {
+                testata.append(&i);
+            }
+            let nome = gtk::Label::new(Some(&format!("{sito} ({})", fumetti.len())));
+            nome.add_css_class("heading");
+            testata.append(&nome);
+            let riquadro = gtk::Expander::new(None);
+            riquadro.set_label_widget(Some(&testata));
+            riquadro.set_child(Some(&griglia));
+            riquadro.set_expanded(!cercato.is_empty() || !self.chiusi.borrow().contains(sito));
+            let (p, sito) = (Rc::downgrade(self), sito.to_string());
+            riquadro.connect_expanded_notify(move |e| {
+                let Some(p) = p.upgrade() else { return };
+                // Mentre si cerca stanno tutti aperti: non è una scelta da ricordare.
+                if !p.cerca.borrow().trim().is_empty() {
+                    return;
+                }
+                if e.is_expanded() {
+                    p.chiusi.borrow_mut().remove(&sito);
+                } else {
+                    p.chiusi.borrow_mut().insert(sito.clone());
+                }
+            });
+            self.gruppi.append(&riquadro);
+        }
     }
 
     fn nuova_scheda(self: &P) -> Scheda {
@@ -284,6 +391,21 @@ impl Pescatore {
         cifre.add_css_class("pesc-sotto");
         let barra = gtk::ProgressBar::new();
         barra.set_margin_top(6);
+        let pezzi: Rc<RefCell<(Vec<Pezzo>, bool)>> = Rc::default();
+        let mappa = gtk::DrawingArea::new();
+        mappa.set_margin_top(6);
+        mappa.set_hexpand(true);
+        let dati = pezzi.clone();
+        mappa.set_draw_func(move |area, c, larga, _| {
+            let (p, in_corso) = &*dati.borrow();
+            disegna_mappa(c, larga, p, *in_corso);
+            // Due righe di quadratini, alte quanto serve a questa larghezza.
+            let lato = ((larga as f64 / COLONNE as f64).floor() - 2.0).clamp(4.0, 16.0);
+            let alta = (2.0 * (lato + 2.0)) as i32;
+            if area.content_height() != alta {
+                area.set_content_height(alta);
+            }
+        });
         let centro = gtk::Box::new(gtk::Orientation::Vertical, 2);
         centro.set_hexpand(true);
         centro.set_valign(gtk::Align::Center);
@@ -292,6 +414,7 @@ impl Pescatore {
             dettaglio.upcast_ref(),
             cifre.upcast_ref(),
             barra.upcast_ref(),
+            mappa.upcast_ref(),
         ] {
             centro.append(w);
         }
@@ -311,6 +434,9 @@ impl Pescatore {
             dettaglio,
             cifre,
             barra,
+            mappa,
+            pezzi,
+            figura: String::new(),
             azioni,
             chiave: String::new(),
         }
@@ -358,7 +484,11 @@ impl Pescatore {
             }
             Stato::Finito(percorso) => {
                 let (a, b) = (percorso.clone(), percorso.clone());
-                aggiungi("document-open-symbolic", "Leggi", Box::new(move |_| leggi(&a)));
+                if libreria::e_video(percorso) {
+                    aggiungi("media-playback-start-symbolic", "Guarda", Box::new(move |_| leggi(&a)));
+                } else {
+                    aggiungi("document-open-symbolic", "Leggi", Box::new(move |_| leggi(&a)));
+                }
                 aggiungi("folder-symbolic", "Mostra nella cartella", Box::new(move |p| mostra(&b, &p.finestra)));
                 aggiungi("edit-clear-symbolic", "Togli dall'elenco", togli());
             }
@@ -401,7 +531,8 @@ impl Pescatore {
             let st = &s.statistiche;
             let manca = st.mancanti.map_or("…".to_string(), formatta_durata);
             scheda.cifre.set_label(&format!(
-                "{} di {} pagine · {} · {} · mancano {manca}",
+                "{}% · {} di {} pagine · {} · {} · mancano {manca}",
+                st.fatte() * 100 / st.totale,
                 st.fatte(),
                 st.totale,
                 formatta_byte(st.byte),
@@ -411,20 +542,53 @@ impl Pescatore {
         } else {
             scheda.cifre.set_visible(false);
         }
-        scheda.barra.set_visible(in_corso);
-        if in_corso {
-            if s.totale == 0 {
-                scheda.barra.pulse();
-            } else {
-                scheda.barra.set_fraction(s.fatte as f64 / s.totale as f64);
+        // La mappa quando si sa quanti sono i pezzi, anche se è fermo a metà; prima la barra.
+        let fermo_a_meta = matches!(s.stato, Stato::InPausa | Stato::ConErrori(..));
+        let con_mappa = (in_corso || fermo_a_meta) && !s.pezzi.is_empty();
+        scheda.mappa.set_visible(con_mappa);
+        if con_mappa {
+            let nuovi = (s.pezzi.clone(), in_corso);
+            if *scheda.pezzi.borrow() != nuovi {
+                *scheda.pezzi.borrow_mut() = nuovi;
+                scheda.mappa.queue_draw();
             }
         }
+        scheda.barra.set_visible(in_corso && !con_mappa);
+        if in_corso && !con_mappa {
+            scheda.barra.pulse();
+        }
 
-        if !scheda.ha_copertina {
+        // Mentre aspetta o scarica, senza copertina, si vede da quale sito.
+        let dal_sito = s
+            .icona
+            .as_deref()
+            .filter(|_| matches!(s.stato, Stato::InAttesa | Stato::InCorso));
+        let figura = format!(
+            "{}{}{}",
+            s.copertina.is_some(),
+            dal_sito.is_some(),
+            match s.stato {
+                Stato::InAttesa => 'a',
+                Stato::InCorso => 'c',
+                Stato::InPausa => 'p',
+                Stato::Finito(_) => 'f',
+                Stato::Annullato => 'x',
+                _ => 'e',
+            }
+        );
+        if !scheda.ha_copertina && figura != scheda.figura {
+            scheda.figura = figura;
             let figura = match s.copertina.as_deref().and_then(|b| immagine(b, 48, 64)) {
                 Some(i) => {
                     scheda.ha_copertina = true;
                     i.upcast::<gtk::Widget>()
+                }
+                None if dal_sito.and_then(|b| immagine(b, 32, 32)).is_some() => {
+                    let i = dal_sito.and_then(|b| immagine(b, 32, 32)).unwrap();
+                    i.set_halign(gtk::Align::Center);
+                    i.set_valign(gtk::Align::Center);
+                    i.set_vexpand(true);
+                    i.upcast()
                 }
                 None => {
                     let icona = match s.stato {
@@ -694,44 +858,56 @@ impl Pescatore {
         finestra.present();
     }
 
-    /// L'elenco dei siti che sappiamo leggere, ognuno con il suo collegamento.
+    /// I siti che sappiamo leggere, a griglia: testi da selezionare e collegamento da cliccare.
     fn siti_dialogo(self: &P) {
-        let corpo = gtk::Box::new(gtk::Orientation::Vertical, 10);
-        corpo.set_margin_top(12);
-        corpo.set_margin_bottom(12);
-        corpo.set_margin_start(16);
-        corpo.set_margin_end(16);
-        for s in siti() {
-            let nome = gtk::Label::new(Some(s.nome()));
-            nome.set_xalign(0.0);
-            nome.add_css_class("heading");
-            let cosa = gtk::Label::new(Some(s.cosa_scarica()));
-            cosa.set_xalign(0.0);
-            cosa.set_wrap(true);
-            let link = gtk::LinkButton::with_label(s.indirizzo(), s.indirizzo());
-            link.set_halign(gtk::Align::Start);
-            link.set_margin_start(0);
-            let esempio = gtk::Label::new(Some(&format!("Esempio: {}", s.esempio())));
-            esempio.set_xalign(0.0);
-            esempio.set_wrap(true);
-            esempio.set_selectable(true);
-            esempio.set_max_width_chars(52);
-            esempio.add_css_class("pesc-sotto");
-            let riga = gtk::Box::new(gtk::Orientation::Vertical, 1);
-            for w in [nome.upcast_ref::<gtk::Widget>(), cosa.upcast_ref(), link.upcast_ref(), esempio.upcast_ref()] {
-                riga.append(w);
+        let testo = |t: &str, righe: i32, classe: Option<&str>| {
+            let l = gtk::Label::new(Some(t));
+            l.set_xalign(0.0);
+            l.set_wrap(true);
+            l.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+            l.set_lines(righe);
+            l.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            l.set_max_width_chars(28);
+            l.set_selectable(true);
+            if let Some(c) = classe {
+                l.add_css_class(c);
             }
-            corpo.append(&riga);
+            l
+        };
+        let griglia = gtk::Grid::new();
+        griglia.set_column_spacing(8);
+        griglia.set_row_spacing(8);
+        griglia.set_column_homogeneous(true);
+        griglia.set_margin_top(12);
+        griglia.set_margin_bottom(12);
+        griglia.set_margin_start(16);
+        griglia.set_margin_end(16);
+        for (n, s) in siti().iter().enumerate() {
+            let breve = s
+                .indirizzo()
+                .trim_start_matches("https://")
+                .trim_start_matches("www.")
+                .trim_end_matches('/');
+            let link = gtk::LinkButton::with_label(s.indirizzo(), breve);
+            link.set_halign(gtk::Align::Start);
+            let scheda = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            scheda.add_css_class("pesc-sito");
+            scheda.append(&testo(s.nome(), 1, Some("heading")));
+            scheda.append(&testo(s.cosa_scarica(), 2, None));
+            scheda.append(&link);
+            scheda.append(&testo(&format!("Esempio: {}", s.esempio()), 3, Some("pesc-sotto")));
+            griglia.attach(&scheda, (n % 2) as i32, (n / 2) as i32, 1, 1);
         }
         let scorri = gtk::ScrolledWindow::new();
-        scorri.set_child(Some(&corpo));
+        scorri.set_child(Some(&griglia));
+        scorri.set_hscrollbar_policy(gtk::PolicyType::Never);
         scorri.set_propagate_natural_height(true);
-        scorri.set_max_content_height(460);
+        scorri.set_max_content_height(520);
         gtk::Window::builder()
             .title("Siti supportati")
             .modal(true)
             .transient_for(&self.finestra)
-            .default_width(520)
+            .default_width(600)
             .child(&scorri)
             .build()
             .present();
@@ -791,14 +967,19 @@ fn costruisci(app: &gtk::Application) -> P {
 
     // Il centro: la coda, la griglia dei completati, o un invito.
     let elenco = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    let griglia = gtk::FlowBox::new();
-    griglia.set_selection_mode(gtk::SelectionMode::None);
-    griglia.set_homogeneous(true);
-    griglia.set_valign(gtk::Align::Start);
-    griglia.set_halign(gtk::Align::Start);
-    griglia.set_max_children_per_line(30);
+    let cerca = gtk::SearchEntry::new();
+    cerca.set_placeholder_text(Some("Cerca per titolo"));
+    let niente = gtk::Label::new(Some("Nessun titolo corrisponde"));
+    niente.set_xalign(0.0);
+    niente.set_opacity(0.65);
+    niente.set_visible(false);
+    let gruppi = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let con_ricerca = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    con_ricerca.append(&cerca);
+    con_ricerca.append(&niente);
+    con_ricerca.append(&gruppi);
     let griglia_vuota = gtk::Stack::new();
-    griglia_vuota.add_named(&griglia, Some("griglia"));
+    griglia_vuota.add_named(&con_ricerca, Some("griglia"));
     griglia_vuota.add_named(
         &vuoto("Ancora nessun fumetto", "Quelli scaricati nella cartella di salvataggio compaiono qui."),
         Some("vuoto"),
@@ -868,8 +1049,11 @@ fn costruisci(app: &gtk::Application) -> P {
         testo_errore,
         schermate,
         elenco,
-        griglia,
+        gruppi,
         griglia_vuota,
+        niente,
+        cerca: RefCell::new(String::new()),
+        chiusi: RefCell::new(HashSet::new()),
         scheda_coda: scheda_coda.clone(),
         scheda_completati: scheda_completati.clone(),
         comandi,
@@ -903,6 +1087,11 @@ fn costruisci(app: &gtk::Application) -> P {
         let c = s.impostazioni.borrow().cartella.clone();
         let _ = std::fs::create_dir_all(&c);
         apri(&c, Some(&s.finestra));
+    });
+    let s = p.clone();
+    cerca.connect_search_changed(move |e| {
+        *s.cerca.borrow_mut() = e.text().to_string();
+        s.disponi_libreria();
     });
     let s = p.clone();
     siti_btn.connect_clicked(move |_| s.siti_dialogo());
@@ -960,6 +1149,9 @@ fn costruisci(app: &gtk::Application) -> P {
         glib::Propagation::Stop
     });
 
+    #[cfg(debug_assertions)]
+    foto_di_prova(&p);
+
     let s = Rc::downgrade(&p);
     glib::timeout_add_local(Duration::from_millis(250), move || match s.upgrade() {
         Some(s) => {
@@ -972,11 +1164,81 @@ fn costruisci(app: &gtk::Application) -> P {
 }
 
 pub fn avvia() -> glib::ExitCode {
-    let app = gtk::Application::builder().application_id(APP_ID).build();
+    // Un solo Pescatore, salvo scelta diversa in Plancia: un altro avvio mostra quello aperto.
+    let mut flags = gio::ApplicationFlags::empty();
+    if !rustbox::impostazioni::una_copia(&rustbox::impostazioni::Ini::di("pescatore", "Pescatore")) {
+        flags |= gio::ApplicationFlags::NON_UNIQUE;
+    }
+    let app = gtk::Application::builder().application_id(APP_ID).flags(flags).build();
     let finestra: Rc<RefCell<Option<P>>> = Rc::new(RefCell::new(None));
     app.connect_activate(move |app| {
         let p = finestra.borrow_mut().get_or_insert_with(|| costruisci(app)).clone();
         p.finestra.present();
     });
     app.run()
+}
+
+/// Solo nelle prove: con `PESCATORE_FOTO=file.png` salva la finestra dopo 3 secondi;
+/// `PESCATORE_VISTA` sceglie cosa mostrare (completati, cerca:testo, siti, mappa).
+#[cfg(debug_assertions)]
+fn foto_di_prova(p: &P) {
+    let Ok(file) = std::env::var("PESCATORE_FOTO") else { return };
+    let vista = std::env::var("PESCATORE_VISTA").unwrap_or_default();
+    if vista == "mappa" {
+        // La mappa da sola, con un po' di tutto: scaricati, già presenti, falliti, da fare.
+        let pezzi: Vec<Pezzo> = (0..237)
+            .map(|i| match i {
+                0..=40 => Pezzo::GiaPresente,
+                57 | 58 => Pezzo::Fallito,
+                41..=120 => Pezzo::Scaricato,
+                _ => Pezzo::DaFare,
+            })
+            .collect();
+        let mut superficie = gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, 600, 40).unwrap();
+        let c = gtk::cairo::Context::new(&superficie).unwrap();
+        c.set_source_rgb(0.2, 0.2, 0.2);
+        let _ = c.paint();
+        disegna_mappa(&c, 600, &pezzi, true);
+        drop(c);
+        let passo = superficie.stride() as usize;
+        let byte = glib::Bytes::from(&*superficie.data().unwrap());
+        let _ = gdk::MemoryTexture::new(600, 40, gdk::MemoryFormat::B8g8r8a8Premultiplied, &byte, passo)
+            .save_to_png(&file);
+        eprintln!("FOTO {file}");
+        return;
+    }
+    let p = p.clone();
+    glib::timeout_add_seconds_local_once(1, move || {
+        let bersaglio: gtk::Widget = match vista.as_str() {
+            "siti" => {
+                p.siti_dialogo();
+                gtk::Window::list_toplevels()
+                    .into_iter()
+                    .filter_map(|w| w.downcast::<gtk::Window>().ok())
+                    .find(|w| w.title().is_some_and(|t| t == "Siti supportati"))
+                    .unwrap()
+                    .upcast()
+            }
+            v => {
+                p.vista(true);
+                if let Some(testo) = v.strip_prefix("cerca:") {
+                    *p.cerca.borrow_mut() = testo.into();
+                    // Arriva dopo la lettura della libreria.
+                    let q = p.clone();
+                    glib::timeout_add_local_once(Duration::from_millis(800), move || q.disponi_libreria());
+                }
+                p.finestra.clone().upcast()
+            }
+        };
+        glib::timeout_add_seconds_local_once(2, move || {
+            let (w, h) = (bersaglio.width(), bersaglio.height());
+            let quadro = gtk::WidgetPaintable::new(Some(&bersaglio));
+            let foto = gtk::Snapshot::new();
+            quadro.snapshot(&foto, w as f64, h as f64);
+            if let (Some(nodo), Some(r)) = (foto.to_node(), bersaglio.native().and_then(|n| n.renderer())) {
+                let _ = r.render_texture(nodo, None).save_to_png(&file);
+            }
+            eprintln!("FOTO {file} {w}x{h}");
+        });
+    });
 }

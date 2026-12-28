@@ -1,6 +1,6 @@
 [package]
 name = "pescatore-gtk"
-version = "0.1.0"
+version = "0.1.10"
 edition = "2024"
 description = "Pescatore con la finestra GTK4 per Linux"
 license = "MIT"
@@ -11,7 +11,8 @@ path = "src/main.rs"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 anyhow = "1"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "ico"] }
 pescatore-nucleo = { path = "../nucleo" }
+rustbox = { git = "https://github.com/andreae75/rustbox" }
 gtk = { version = "0.11.5", package = "gtk4", features = ["v4_12"] }
 zip = "9.9.0"

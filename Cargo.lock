@@ -1946,6 +1946,7 @@ dependencies = [
  "gtk4",
  "image",
  "pescatore-nucleo",
+ "rustbox",
  "zip",
 ]
 
