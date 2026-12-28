@@ -52,38 +52,57 @@ pub fn unisci(pezzi: &[PathBuf], cartella: &Path, nome: &str) -> Result<PathBuf>
     Ok(ts)
 }
 
-/// I pezzi del video di un elenco principale HLS, alla qualità più alta.
-pub fn hls(
-    web: &Web,
-    elenco: &str,
-    referer: &str,
-    stato: &dyn Fn(&str),
-) -> Result<Vec<Immagine>> {
+/// I pezzi del video di un elenco principale HLS, alla qualità più alta che il server dà:
+/// se l'elenco di una qualità non si legge (un 403, una pagina d'errore), si scende alla successiva.
+pub fn hls(web: &Web, elenco: &str, referer: &str, stato: &dyn Fn(&str)) -> Result<Vec<Immagine>> {
     let master = web.html(elenco, referer)?;
-    let scelta = migliore(&master).context("nessuna qualità nell'elenco del video")?;
-    let indirizzo = unisci_url(elenco, scelta)?;
-    stato("Leggo l'elenco dei pezzi...");
-    let testo = web.html(&indirizzo, referer)?;
-    pezzi(&testo, &indirizzo, referer, |chiave| {
-        web.byte(chiave, referer)?
-            .try_into()
-            .map_err(|_| anyhow!("la chiave del video non è di 16 byte"))
-    })
+    let qualita = qualita(&master);
+    if qualita.is_empty() {
+        bail!("nessuna qualità nell'elenco del video");
+    }
+    let mut errore = None;
+    for scelta in qualita {
+        let indirizzo = unisci_url(elenco, scelta)?;
+        stato("Leggo l'elenco dei pezzi...");
+        let testo = match web.html(&indirizzo, referer) {
+            Ok(t) if t.trim_start().starts_with("#EXTM3U") => t,
+            Ok(_) => {
+                errore = Some(anyhow!("l'elenco {indirizzo} non è un elenco di pezzi"));
+                continue;
+            }
+            Err(e) => {
+                errore = Some(e);
+                continue;
+            }
+        };
+        return pezzi(&testo, &indirizzo, referer, |chiave| {
+            web.byte(chiave, referer)?
+                .try_into()
+                .map_err(|_| anyhow!("la chiave del video non è di 16 byte"))
+        });
+    }
+    Err(errore.unwrap_or_else(|| anyhow!("nessuna qualità del video si legge")))
 }
 
-/// La riga dopo lo `#EXT-X-STREAM-INF` con la banda più alta.
-fn migliore(master: &str) -> Option<&str> {
-    let banda = Regex::new(r"BANDWIDTH=(\d+)").ok()?;
+/// Le righe dopo gli `#EXT-X-STREAM-INF`, dalla banda più alta alla più bassa.
+fn qualita(master: &str) -> Vec<&str> {
+    let Ok(banda) = Regex::new(r"BANDWIDTH=(\d+)") else {
+        return Vec::new();
+    };
     let righe: Vec<&str> = master.lines().map(str::trim).collect();
-    righe
+    let mut scelte: Vec<(u64, &str)> = righe
         .windows(2)
         .filter(|r| r[0].starts_with("#EXT-X-STREAM-INF"))
-        .max_by_key(|r| {
-            banda
+        .map(|r| {
+            let b = banda
                 .captures(r[0])
-                .and_then(|c| c[1].parse::<u64>().ok())
+                .and_then(|c| c[1].parse().ok())
+                .unwrap_or(0);
+            (b, r[1])
         })
-        .map(|r| r[1])
+        .collect();
+    scelte.sort_by_key(|a| std::cmp::Reverse(a.0));
+    scelte.into_iter().map(|(_, r)| r).collect()
 }
 
 fn unisci_url(base: &str, relativo: &str) -> Result<String> {
@@ -160,7 +179,7 @@ mod test {
     #[test]
     fn sceglie_la_qualita_e_numera_i_pezzi() {
         let master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=100\nbasso.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=900\nalto.m3u8\n";
-        assert_eq!(migliore(master), Some("alto.m3u8"));
+        assert_eq!(qualita(master), ["alto.m3u8", "basso.m3u8"]);
         let elenco = "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:7\n#EXT-X-KEY:METHOD=AES-128,URI=\"/k\"\nuno.jpg\ndue.css\n";
         let p = pezzi(elenco, "https://a/v/x.m3u8", "https://a/", |u| {
             assert_eq!(u, "https://a/k");

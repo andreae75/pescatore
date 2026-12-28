@@ -1623,7 +1623,6 @@ dependencies = [
  "fd-lock",
  "regex",
  "scraper",
- "serde",
  "serde_json",
  "time",
  "ureq",
