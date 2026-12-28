@@ -4,7 +4,10 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 
-use crate::siti::{ehentai, freexcafe, hentaiarchive, hentaifox, hentaiita, quattrochan};
+use crate::siti::{
+    ehentai, freexcafe, hentaiarchive, hentaifox, hentaiita, japanworldporn, njavtv, quattrochan,
+};
+use crate::scheda::Scheda;
 use crate::web::Web;
 
 /// Dove si trova l'immagine.
@@ -13,6 +16,12 @@ pub enum Origine {
     Url(String),
     /// Pagina da cui ricavare il file (e-hentai: una pagina per immagine).
     Pagina(String),
+    /// Un pezzo di video cifrato AES-128.
+    Cifrato {
+        url: String,
+        chiave: [u8; 16],
+        iv: [u8; 16],
+    },
 }
 
 pub struct Immagine {
@@ -62,6 +71,15 @@ pub trait Sito: Sync {
     fn formato(&self) -> Formato {
         Formato::Cbr
     }
+    /// Le «immagini» sono i pezzi di un video: alla fine si uniscono in un file solo,
+    /// qualunque formato sia scelto nelle impostazioni.
+    fn video(&self) -> bool {
+        false
+    }
+    /// I dati della pagina, per la scheda HTML accanto al video.
+    fn scheda(&self, _web: &Web, _url: &str) -> Result<Option<Scheda>> {
+        Ok(None)
+    }
     /// I siti che a volte rispondono con una pagina d'errore al posto dell'immagine.
     fn solo_immagini(&self) -> bool {
         false
@@ -83,13 +101,15 @@ pub trait Sito: Sync {
     }
 }
 
-static SITI: [&dyn Sito; 6] = [
+static SITI: [&dyn Sito; 8] = [
     &quattrochan::QuattroChan,
     &ehentai::EHentai,
     &hentaifox::HentaiFox,
     &freexcafe::FreexCafe,
     &hentaiita::HentaiIta,
     &hentaiarchive::HentaiArchive,
+    &njavtv::NJAVTV,
+    &japanworldporn::JapanWorldPorn,
 ];
 
 pub fn siti() -> &'static [&'static dyn Sito] {
@@ -99,6 +119,27 @@ pub fn siti() -> &'static [&'static dyn Sito] {
 /// Il sito che sa leggere questo indirizzo.
 pub fn trova(url: &str) -> Option<&'static dyn Sito> {
     SITI.iter().copied().find(|s| s.riconosce(url))
+}
+
+/// L'icona del sito (ICO o PNG, com'è): `/favicon.ico`, o quella che indica la pagina principale.
+pub fn icona(sito: &dyn Sito) -> Option<Vec<u8>> {
+    let web = Web::nuovo(None);
+    let base = url::Url::parse(sito.indirizzo()).ok()?;
+    let solita = base.join("/favicon.ico").ok()?;
+    web.byte(solita.as_str(), "").ok().or_else(|| {
+        let pagina = web.html(base.as_str(), "").ok()?;
+        let indicata = icona_indicata(&pagina)?;
+        web.byte(base.join(&indicata).ok()?.as_str(), "").ok()
+    })
+}
+
+fn icona_indicata(pagina: &str) -> Option<String> {
+    let documento = scraper::Html::parse_document(pagina);
+    let link = scraper::Selector::parse(r#"link[rel~="icon"]"#).ok()?;
+    documento
+        .select(&link)
+        .find_map(|l| l.value().attr("href"))
+        .map(str::to_string)
 }
 
 /// L'ultimo pezzo non vuoto del percorso di un indirizzo, senza `index.php` e simili.
@@ -138,6 +179,12 @@ mod test {
     use super::*;
 
     #[test]
+    fn trova_l_icona_nella_pagina() {
+        let pagina = r#"<head><link rel="shortcut icon" href="/img/i.png"></head>"#;
+        assert_eq!(icona_indicata(pagina).as_deref(), Some("/img/i.png"));
+    }
+
+    #[test]
     fn pulisce_i_nomi() {
         assert_eq!(pulisci("a/b\\c:d"), "a_b_c_d");
         assert_eq!(pulisci(".."), "senza_nome");
@@ -160,7 +207,7 @@ mod test {
 
     #[test]
     fn ogni_sito_ha_le_sue_informazioni() {
-        assert_eq!(siti().len(), 6);
+        assert_eq!(siti().len(), 8);
         for s in siti() {
             assert!(s.indirizzo().starts_with("https://"), "{}", s.nome());
             assert!(!s.cosa_scarica().is_empty(), "{}", s.nome());
@@ -188,6 +235,10 @@ mod test {
         assert_eq!(
             trova("https://hentai-ita.io/un-aiuto-dalla-mamma-1/").map(|s| s.nome()),
             Some("hentai-ita")
+        );
+        assert_eq!(
+            trova("https://njavtv.com/dm85/en/miae-312").map(|s| s.nome()),
+            Some("nJAVTV")
         );
         assert!(trova("https://example.com/").is_none());
     }

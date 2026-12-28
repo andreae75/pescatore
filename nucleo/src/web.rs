@@ -57,6 +57,20 @@ impl Web {
             .with_context(|| format!("lettura di {url}"))
     }
 
+    /// Il contenuto di un file piccolo (chiavi e pezzi di video).
+    pub fn byte(&self, url: &str, referer: &str) -> Result<Vec<u8>> {
+        let mut risposta = self
+            .con_intestazioni(self.agente.get(codificato(url)), referer)
+            .call()
+            .with_context(|| format!("richiesta a {url}"))?;
+        risposta
+            .body_mut()
+            .with_config()
+            .limit(256 * 1024 * 1024)
+            .read_to_vec()
+            .with_context(|| format!("lettura di {url}"))
+    }
+
     pub fn json(&self, url: &str) -> Result<serde_json::Value> {
         serde_json::from_str(&self.html(url, "")?).with_context(|| format!("JSON di {url}"))
     }

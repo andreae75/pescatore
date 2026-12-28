@@ -17,6 +17,7 @@ Nasce dalla raccolta di script Python `my-scripts`, che sostituisce.
 | [freexcafe](https://www.freexcafe.com/) | una galleria | una cartella |
 | [hentai-ita.io](https://hentai-ita.io/) | un capitolo (le immagini sono tutte nella pagina) | un file `.cbr` |
 | [hentai-archive](https://www.hentai-archive.com/) | un fumetto (le pagine sono tutte nella pagina) | un file `.cbr` |
+| [japanworldporn](https://www.japanworldporn.com/) | un video (`japanworldporn.com/video/<numero>/…`), alla qualità più alta | un file `.mp4` (con [ffmpeg](https://ffmpeg.org/); senza, `.ts`) con accanto la scheda `.html`: copertina, dati e trama |
 
 Nella finestra, il pulsante col mondo in basso apre l'elenco con i collegamenti e un indirizzo di esempio per ogni sito.
 

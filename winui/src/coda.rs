@@ -29,6 +29,8 @@ pub struct Scarico {
     pub titolo: String,
     pub totale: usize,
     pub fatte: usize,
+    /// Com'è andato ogni pezzo, per la mappa a quadratini.
+    pub pezzi: Vec<Pezzo>,
     pub stato: Stato,
     /// L'ultima cosa che sta facendo ("Leggo la galleria…", "Impacchetto…").
     pub messaggio: String,
@@ -39,9 +41,20 @@ pub struct Scarico {
     pub annulla: Arc<AtomicBool>,
     /// La prima pagina rimpicciolita, quando lo scarico è finito.
     pub copertina: Option<Arc<[u8]>>,
+    /// L'icona del sito, finché non c'è la copertina.
+    pub icona: Option<Arc<[u8]>>,
     /// Che cosa fare quando lo scarico in corso si ferma per `annulla`.
     dopo: Dopo,
     imp: Impostazioni,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Pezzo {
+    DaFare,
+    Scaricato,
+    /// C'era già dall'altra volta.
+    GiaPresente,
+    Fallito,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -83,12 +96,14 @@ impl Coda {
                 titolo: String::new(),
                 totale: 0,
                 fatte: 0,
+                pezzi: Vec::new(),
                 stato: Stato::InAttesa,
                 messaggio: String::new(),
                 statistiche: Statistiche::default(),
                 log: None,
                 annulla: Arc::new(AtomicBool::new(false)),
                 copertina: None,
+                icona: None,
                 dopo: Dopo::Annulla,
                 imp: imp.clone(),
             });
@@ -264,6 +279,13 @@ impl Coda {
                 s.stato = Stato::InCorso;
                 (s.id, s.url.clone(), s.imp.clone(), s.annulla.clone())
             };
+            // Su un thread suo: un sito lento a darla non deve far aspettare lo scarico.
+            let coda = self.clone();
+            let indirizzo = url.clone();
+            std::thread::spawn(move || {
+                let icona = trova(&indirizzo).and_then(crate::libreria::icona_del_sito);
+                coda.con(id, |s| s.icona = icona);
+            });
             let esito = scarica(&url, &imp, &annulla, &mut |e| self.evento(id, e));
             self.fine(id, esito);
         }
@@ -281,12 +303,21 @@ impl Coda {
             Evento::Titolo { titolo, totale } => {
                 s.titolo = titolo;
                 s.totale = totale;
+                s.pezzi = vec![Pezzo::DaFare; totale];
                 s.messaggio.clear();
             }
             Evento::Immagine { indice, esito, .. } => {
                 s.fatte = indice;
-                if let Esito::Fallita(e) = esito {
-                    s.messaggio = e;
+                let pezzo = match esito {
+                    Esito::Scaricata => Pezzo::Scaricato,
+                    Esito::Saltata => Pezzo::GiaPresente,
+                    Esito::Fallita(e) => {
+                        s.messaggio = e;
+                        Pezzo::Fallito
+                    }
+                };
+                if let Some(p) = indice.checked_sub(1).and_then(|i| s.pezzi.get_mut(i)) {
+                    *p = pezzo;
                 }
             }
             Evento::Impacchetto => s.messaggio = "Impacchetto…".into(),

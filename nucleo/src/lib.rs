@@ -5,8 +5,10 @@ pub mod impostazioni;
 pub mod misure;
 pub mod registro;
 pub mod scarico;
+pub mod scheda;
 pub mod siti;
 pub mod sito;
+pub mod video;
 pub mod web;
 
 pub use impostazioni::Impostazioni;

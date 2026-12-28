@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
 ID=io.github.andreae75.Pescatore
 DATI="${XDG_DATA_HOME:-$HOME/.local/share}"
 
-cargo install --path gtk --root "$HOME/.local"
+cargo install --force --path gtk --root "$HOME/.local"
 install -Dm644 "data/$ID.desktop" "$DATI/applications/$ID.desktop"
 install -Dm644 data/icons/pescatore.svg "$DATI/icons/hicolor/scalable/apps/$ID.svg"
 update-desktop-database "$DATI/applications" 2>/dev/null || true
